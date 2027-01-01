@@ -23,13 +23,15 @@
 
 namespace {
 
-constexpr const char* kPluginVersionText = "2.0";
+constexpr const char* kPluginVersionText = "2.0.1";
 constexpr const wchar_t* kLogFileName = L"SKSEMenuTitleTranslate.log";
 constexpr const wchar_t* kDictFileName = L"SKSEMenuTitleTranslate.json";
 constexpr const wchar_t* kLegacyDictFileName = L"SMFTitleTranslate.json";  // 兼容 v1.6 及更早版本的词典名
 constexpr const wchar_t* kMissingFileName = L"SKSEMenuTitleTranslate_missing.json";  // 仅当词典无法安全写回时的兜底清单
 constexpr const wchar_t* kIniFileName = L"SKSEMenuTitleTranslate.ini";
-constexpr const char* kPageSectionName = "菜单标题翻译";  // 本插件在 SMF 主列表中的实时编辑页名字
+constexpr const char* kPageSectionName = "菜单标题翻译/实时编辑";  // 根分组「菜单标题翻译」下的子页面「实时编辑」
+// 注意：SMF 3.x 平铺列表把根节点画成纯折叠容器（点击只展开子项，不打开页面），
+// 只有根节点下的子项（RenderNode 遍历的 Children）点击才会设置 display_node 打开页面。
 
 // ---------------------------------------------------------------- SKSE ABI
 using UInt32 = std::uint32_t;
@@ -1264,7 +1266,8 @@ void __stdcall RenderTranslatorPage() {
                                                 : "没有匹配过滤条件的条目。", nullptr);
         }
     } catch (...) {
-        // 异常绝不抛出 ImGui/SMF 渲染循环
+        // 异常绝不抛出 ImGui/SMF 渲染循环；记录一次日志便于排查空白页问题
+        Log("[error] RenderTranslatorPage 捕获到异常，本帧绘制已中止");
     }
 }
 
@@ -1295,7 +1298,7 @@ void AttachToSmf() {
     g_smf.IsItemDeactivatedAfterEdit = reinterpret_cast<decltype(g_smf.IsItemDeactivatedAfterEdit)>(GetProcAddress(g_smf.module, "igIsItemDeactivatedAfterEdit"));
     if (g_smf.UiReady()) {
         g_smf.AddSectionItem(kPageSectionName, &RenderTranslatorPage);
-        Log("[info] 已注册菜单内实时编辑页：%s（在左侧列表点击即可实时改标题）", kPageSectionName);
+        Log("[info] 已注册菜单内实时编辑页：%s（展开「菜单标题翻译」后点「实时编辑」即可实时改标题）", kPageSectionName);
     } else {
         Log("[warn] SMF 缺少部分界面导出，菜单内实时编辑页未启用（JSON 词典与自动翻译功能不受影响）");
     }
@@ -1316,7 +1319,7 @@ void OnSkseMessage(SKSEMessagingInterface::Message* msg) {
 // 本插件不使用任何游戏结构 / 硬编码地址，声明为版本无关（仅签名级、无结构依赖）。
 extern "C" __declspec(dllexport) SKSEPluginVersionData SKSEPlugin_Version = {
     SKSEPluginVersionData::kVersion,
-    0x00020000,
+    0x00020001,
     "SKSEMenuTitleTranslate",
     "QINHEQWE",
     "",
