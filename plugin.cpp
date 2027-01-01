@@ -1,10 +1,18 @@
 // SKSEMenuTitleTranslate - 在外部把 SKSE Menu Framework 的分区标题翻译成其他语言。
 // 原理：读取 JSON 词典，通过 SMF 3.x 官方导出 RenameSection 改名，不改任何原 DLL。
-// 构建：见同目录 build.bat（MSVC x64，无第三方依赖）。
+// 构建：见同目录 CMakeLists.txt / build.bat（CommonLibSSE-NG，MSVC x64，SE+AE 单 DLL 多版本）。
 
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
+// NG 头文件假定调用方先引入伞形头（含 <array>/<source_location>/<filesystem>/spdlog 等），
+// 且 REX 层禁止在 CommonLib 之前包含 <windows.h>，因此 NG 头全部放在最前。
+#include <SKSE/Impl/PCH.h>
+#include <SKSE/Interfaces.h>
+#include <SKSE/API.h>
 #include <windows.h>
+#ifdef MAX_PATH
+#undef MAX_PATH  // 避免污染 REX::W32::MAX_PATH 常量
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -25,7 +33,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersionText = "2.2.0";
+constexpr const char* kPluginVersionText = "2.3.0";
 constexpr const wchar_t* kLogFileName = L"SKSEMenuTitleTranslate.log";
 constexpr const wchar_t* kDictFileName = L"SKSEMenuTitleTranslate.json";
 constexpr const wchar_t* kLegacyDictFileName = L"SMFTitleTranslate.json";  // 兼容 v1.6 及更早版本的词典名
@@ -35,75 +43,9 @@ constexpr const char* kPageSectionName = "菜单标题翻译/实时编辑";  // 
 // 注意：SMF 3.x 平铺列表把根节点画成纯折叠容器（点击只展开子项，不打开页面），
 // 只有根节点下的子项（RenderNode 遍历的 Children）点击才会设置 display_node 打开页面。
 
-// ---------------------------------------------------------------- SKSE ABI
-using UInt32 = std::uint32_t;
-using PluginHandle = UInt32;
-
-enum : UInt32 { kInterface_Messaging = 5 };
-
-struct SKSEInterface {
-    UInt32 skseVersion;
-    UInt32 runtimeVersion;
-    UInt32 editorVersion;
-    UInt32 isEditor;
-    void* (*QueryInterface)(UInt32 id);
-    PluginHandle (*GetPluginHandle)(void);
-    UInt32 (*GetReleaseIndex)(void);
-    const void* (*GetPluginInfo)(const char* name);
-};
-
-struct SKSEMessagingInterface {
-    struct Message {
-        const char* sender;
-        UInt32 type;
-        UInt32 dataLen;
-        void* data;
-    };
-    using EventCallback = void (*)(Message* msg);
-    enum : UInt32 {
-        kMessage_PostLoad = 0,
-        kMessage_PostPostLoad,
-        kMessage_PreLoadGame,
-        kMessage_PostLoadGame,
-        kMessage_SaveGame,
-        kMessage_DeleteGame,
-        kMessage_InputLoaded,
-        kMessage_NewGame,
-        kMessage_DataLoaded
-    };
-    UInt32 interfaceVersion;
-    bool (*RegisterListener)(PluginHandle listener, const char* sender, EventCallback handler);
-    bool (*Dispatch)(PluginHandle sender, UInt32 messageType, void* data, UInt32 dataLen, const char* receiver);
-    void* (*GetEventDispatcher)(UInt32 dispatcherId);
-};
-
-struct SKSEPluginVersionData {
-    enum { kVersion = 1 };
-    enum : UInt32 {
-        kVersionIndependent_AddressLibraryPostAE = 1u << 0,
-        kVersionIndependent_Signatures = 1u << 1,
-        kVersionIndependent_StructsPost629 = 1u << 2,
-    };
-    enum : UInt32 {
-        kVersionIndependentEx_NoStructUse = 1u << 0,
-    };
-
-    UInt32 dataVersion;
-    UInt32 pluginVersion;
-    char name[256];
-    char author[256];
-    char supportEmail[252];
-    UInt32 versionIndependenceEx;
-    UInt32 versionIndependence;
-    UInt32 compatibleVersions[16];
-    UInt32 seVersionRequired;
-};
-
-static_assert(sizeof(SKSEPluginVersionData) == 848);
-static_assert(offsetof(SKSEPluginVersionData, versionIndependenceEx) == 772);
-static_assert(offsetof(SKSEPluginVersionData, versionIndependence) == 776);
-static_assert(offsetof(SKSEPluginVersionData, compatibleVersions) == 780);
-static_assert(offsetof(SKSEPluginVersionData, seVersionRequired) == 844);
+// ---------------------------------------------------------------- SKSE 接口（CommonLibSSE-NG）
+// SKSE 加载器入口、PluginVersionData 布局与 Messaging 回调签名均由 CommonLibSSE-NG 定义；
+// SMF 本体仍通过下方 GetProcAddress 动态绑定，不引入任何游戏内存结构或硬编码地址依赖。
 
 // ---------------------------------------------------------------- SMF ABI（3.x 导出）
 // SMF 导出的 igButton 第二个参数 ImVec2 是按值传递的 8 字节结构（已核对 SKSEMenuFramework.h）
@@ -192,8 +134,10 @@ void Log(const char* fmt, ...) {
 }
 
 std::wstring DirOfModule(HMODULE mod) {
-    wchar_t buf[MAX_PATH] = {};
-    DWORD n = GetModuleFileNameW(mod, buf, MAX_PATH);
+    constexpr DWORD kPathCap = 32768;
+    wchar_t buf[kPathCap] = {};
+    DWORD n = GetModuleFileNameW(mod, buf, kPathCap);
+    if (n > kPathCap) n = kPathCap;
     if (n == 0) return L".";
     std::wstring s(buf, n);
     auto pos = s.find_last_of(L"\\/");
@@ -1669,8 +1613,8 @@ void AttachToSmf() {
     }
 }
 
-void OnSkseMessage(SKSEMessagingInterface::Message* msg) {
-    if (!msg || msg->type != SKSEMessagingInterface::kMessage_DataLoaded) return;
+void OnSkseMessage(SKSE::MessagingInterface::Message* msg) {
+    if (!msg || msg->type != SKSE::MessagingInterface::kDataLoaded) return;
     try {
         AttachToSmf();
     } catch (...) {
@@ -1680,32 +1624,37 @@ void OnSkseMessage(SKSEMessagingInterface::Message* msg) {
 
 }  // namespace
 
-// SKSE 2.2.x 只加载带 SKSEPlugin_Version 的插件（没有该导出时日志会写 "no version data" 并跳过）。
-// 本插件不使用任何游戏结构 / 硬编码地址，声明为版本无关（仅签名级、无结构依赖）。
-extern "C" __declspec(dllexport) SKSEPluginVersionData SKSEPlugin_Version = {
-    SKSEPluginVersionData::kVersion,
-    0x00020200,
-    "SKSEMenuTitleTranslate",
-    "QINHEQWE",
-    "",
-    SKSEPluginVersionData::kVersionIndependentEx_NoStructUse,
-    SKSEPluginVersionData::kVersionIndependent_Signatures,
-    {0},
-    0,
-};
+// SKSEPluginInfo 同时导出 SKSEPlugin_Version（848B PluginDeclaration，含版本无关声明）
+// 与旧式 SKSEPlugin_Query（供 SKSE 2.0.x 等旧加载器识别）。
+// 本插件不使用任何游戏结构 / 硬编码地址 / REL 地址库查找，声明为结构独立 + 签名级版本无关（vi=2），
+// 避免声明 AddressLibrary(vi=1) 导致 SKSE 在 AL 库文件缺失时以 "address library needs to be updated" 拒载；
+// 最低 SKSE 版本不设限（兼容 2.0.20）。
+using namespace std::literals;
+SKSEPluginInfo(
+    .Version = REL::Version{ 2, 3, 0, 0 },
+    .Name = "SKSEMenuTitleTranslate"sv,
+    .Author = "QINHEQWE"sv,
+    .SupportEmail = ""sv,
+    .StructCompatibility = SKSE::StructCompatibility::Independent,
+    .RuntimeCompatibility = SKSE::VersionIndependence::SignatureScanning,
+    .MinimumSKSEVersion = REL::Version{ 0, 0, 0, 0 }
+)
 
-extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse) {
+extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface* skse) {
     try {
-        if (!skse) return false;
+        if (!skse || skse->IsEditor()) return false;
+        // 关闭 NG 自带的 spdlog 文件日志（.log=false），继续使用插件自己的 UTF-8 日志，避免多写一份文件。
+        SKSE::Init(skse, SKSE::InitInfo{ .log = false });
         g_dir = GetOwnDir();
         g_outDir = ResolveOutputDir(g_dir);
         TryTruncateLog(g_outDir);  // 只清理实际使用的输出目录，不再往 Overwrite 写空文件
         LoadLanguageFromIni();
         Log("[info] SKSEMenuTitleTranslate %s loaded (ui sLanguage=%s, activeIdx=%d)", kPluginVersionText, g_langSetting.c_str(), g_activeLangIdx.load());
+        Log("[info] CommonLibSSE-NG entry: runtime=0x%08X skse=0x%08X handle=%u", skse->RuntimeVersion().pack(), skse->SKSEVersion(), SKSE::GetPluginHandle());
         Log("[info] 输出目录：%s", g_outDir == g_dir ? "插件目录（虚拟，MO2 下即 Overwrite）" : "插件所在真实目录");
-        auto* messaging = static_cast<SKSEMessagingInterface*>(skse->QueryInterface(kInterface_Messaging));
+        const auto* messaging = SKSE::GetMessagingInterface();
         if (!messaging) { Log("[error] 无法取得 SKSE Messaging 接口"); return false; }
-        if (!messaging->RegisterListener(skse->GetPluginHandle(), "SKSE", OnSkseMessage)) {
+        if (!messaging->RegisterListener("SKSE", &OnSkseMessage)) {
             Log("[error] SKSE RegisterListener 失败，本插件无法接收 DataLoaded 消息，已退出");
             return false;
         }

@@ -6,3 +6,4 @@ build/
 *.ilk
 *.dll
 *.log
+extern/

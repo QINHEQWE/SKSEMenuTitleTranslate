@@ -2,4 +2,9 @@
 ; Optional: override the directory where SKSEMenuTitleTranslate.log and SKSEMenuTitleTranslate_missing.json are written.
 ; Provide a REAL absolute path (outside MO2's virtual Data tree so writes bypass Overwrite).
 ; Leave empty, omit this key, or do not install an .ini to use automatic detection.
-OutputDir=D:\Games\Skyrim Special Edition\Data\SKSE\Plugins
+OutputDir=
+
+[General]
+; Editor UI language: auto (follow Windows language) or one of:
+; en, zhs, zht, ja, ko, de, fr, it, es, pl, ru, ptbr, pt, hu, tr, uk, ar
+sLanguage=auto
