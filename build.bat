@@ -1,9 +1,9 @@
 @echo off
-rem Build SKSEMenuTitleTranslate.dll (MSVC x64, C++20, static CRT, no external dependencies)
+rem Build SKSEMenuTitleTranslate.dll (MSVC x64, C++20, static CRT, reproducible, no external dependencies)
 setlocal
 set ROOT=%~dp0
 
-set VCVARS=C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat
+set VCVARS=C:/Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat
 if not exist "%VCVARS%" (
   set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
   if exist "%VSWHERE%" (
@@ -18,7 +18,6 @@ if not exist "%VCVARS%" (
 call "%VCVARS%" >nul
 
 if not exist "%ROOT%build" mkdir "%ROOT%build"
-cl /nologo /O2 /std:c++20 /EHsc /MT /utf-8 /W3 /Fo"%ROOT%build\\" /Fe"%ROOT%SKSEMenuTitleTranslate.dll" /LD "%ROOT%plugin.cpp" /link /DLL /NOLOGO
+cl /nologo /O2 /std:c++20 /EHsc /MT /utf-8 /W3 /Brepro /Fo"%ROOT%build\\" /Fe"%ROOT%build\\SKSEMenuTitleTranslate.dll" /LD "%ROOT%plugin.cpp" /link /DLL /NOLOGO /Brepro /PDBALTPATH:SKSEMenuTitleTranslate.pdb
 if errorlevel 1 exit /b 1
-del /q "%ROOT%SKSEMenuTitleTranslate.lib" "%ROOT%SKSEMenuTitleTranslate.exp" 2>nul
-echo [ok] %ROOT%SKSEMenuTitleTranslate.dll
+echo [ok] %ROOT%build\SKSEMenuTitleTranslate.dll
