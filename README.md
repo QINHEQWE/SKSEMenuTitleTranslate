@@ -28,7 +28,7 @@ v2.3.0 单 DLL 实机兼容测试（主菜单加载、到达 `kDataLoaded` messa
 
 ## 安装（MO2 / Vortex）
 
-1. 从 [Releases](https://github.com/QINHEQWE/SKSEMenuTitleTranslate/releases) 下载最新版 `SKSEMenuTitleTranslate_vX.Y.Z.zip`（包内为纯 `SKSE/Plugins/SKSEMenuTitleTranslate.dll`），用 MO2 直接安装启用。
+1. 从 [Releases](https://github.com/QINHEQWE/SKSEMenuTitleTranslate/releases) 下载最新版 `SKSEMenuTitleTranslate_vX.Y.Z.zip`（包含 `SKSE/Plugins/SKSEMenuTitleTranslate.dll`，以及根目录附带的 `LICENSE`、`README.md`、`THIRD_PARTY_NOTICES.md` 许可证与说明文件；不包含个人词典 JSON/ini），用 MO2 直接安装启用。
 2. 进游戏打开一次 SMF 菜单（默认 F7）即应用词典并自动生成词典 JSON。
 
 卸载：MO2 取消勾选本 mod 即可，不修改任何其他 mod 的文件。
@@ -81,11 +81,10 @@ cmake --build build
 
 产物：`build/SKSEMenuTitleTranslate.dll`（同一份 DLL 通吃 SE 1.5.97 与 AE 各版本）。`lang_tables.h` 若需改文案，先编辑并运行 `python build_lang_tables.py` 重新生成（内置字段数校验）。
 
-## License
+## 许可证（License）
 
-- 本项目**原创代码**采用 **MIT** 许可证（见 `LICENSE`）。代码编写有 AI 辅助。
-- 自 v2.3.0 起静态链接 **CommonLibSSE-NG**（`GPL-3.0-or-later` 并附带 **Modding Exception** 与 **GPL-3.0 Linking Exception**）。其 Modding Exception 明确将 Skyrim 列为 Modded Code，允许链接的 Skyrim mod 保持原许可证，因此本项目原创代码继续以 MIT 发布。
-- 第三方许可证全文与对应源码说明见 `THIRD_PARTY_NOTICES.md` 和 `LICENSES/` 目录。
+- 本项目整体采用 **GPL-3.0（GNU General Public License version 3）** 许可证，全文见根目录 `LICENSE`（仓库源码与发布 zip 根目录均附带该文件）。代码编写有 AI 辅助。
+- 静态链接的 **CommonLibSSE-NG**（GPL-3.0-or-later 附带 Modding Exception / Linking Exception）与 GPL-3.0 兼容；第三方组件各自的版权归属与许可证说明见 `THIRD_PARTY_NOTICES.md` 与 `LICENSES/` 目录（均位于 GitHub 仓库内）。
 
 致谢：
 - [SKSE Menu Framework](https://github.com/QTR-Modding/SKSE-Menu-Framework-3)（Thiago / QTR-Modding）提供 `RenameSection` 等导出接口
@@ -100,10 +99,10 @@ cmake --build build
 
 **Requirements**: SKSE64 and SMF 3.x. v2.3.0+ is built with CommonLibSSE-NG (statically linked, static CRT): one DLL works on **Skyrim SE 1.5.97 (SKSE 2.0.20)**, **AE 1.6.1170 (SKSE 2.2.8)** and **AE 1.7.104 (SKSE 2.3.1)** — all three verified in-game on real runtimes (tested both without SMF and with SMF 3.80 loaded).
 
-**Install & use**: Install the release zip (contains only `SKSE/Plugins/SKSEMenuTitleTranslate.dll`) via MO2/Vortex. Launch the game and open the SMF menu (default F7): the dictionary JSON is auto-created on first run if missing, and untranslated section titles found on disk are appended as `"Title": ""`. Fill values (or edit live) and open the group `菜单标题翻译` → sub-page `实时编辑` to rename in real time without restarting. Empty values keep English.
+**Install & use**: Install the release zip (contains `SKSE/Plugins/SKSEMenuTitleTranslate.dll` plus `LICENSE`, `README.md` and `THIRD_PARTY_NOTICES.md` at the root) via MO2/Vortex. Launch the game and open the SMF menu (default F7): the dictionary JSON is auto-created on first run if missing, and untranslated section titles found on disk are appended as `"Title": ""`. Fill values (or edit live) and open the group `菜单标题翻译` → sub-page `实时编辑` to rename in real time without restarting. Empty values keep English.
 
 **In-game UI language**: The editor UI itself supports 17 languages plus `auto` (Windows locale detection), selectable from the dropdown at the top of the editor page or `sLanguage=` under `[General]` in `SKSEMenuTitleTranslate.ini`.
 
 **Limitations**: Translates section titles only, not widget labels inside mod pages. Uninstalling may leave custom category/order keys in SMF's menu config keyed by translated names.
 
-**License**: Original source code is **MIT**. CommonLibSSE-NG is statically linked under its GPL-3.0-or-later with Modding Exception (Skyrim mods keep their own license). See `THIRD_PARTY_NOTICES.md` and `LICENSES/`.
+**License**: **GPL-3.0** (full text in `LICENSE`, also included in the release zip alongside `README.md` and `THIRD_PARTY_NOTICES.md`). Bundled static dependencies keep their respective licenses; see `THIRD_PARTY_NOTICES.md` in the GitHub repository.
