@@ -22,11 +22,11 @@
 
 namespace {
 
-constexpr const char* kPluginVersionText = "1.7";
+constexpr const char* kPluginVersionText = "1.8";
 constexpr const wchar_t* kLogFileName = L"SKSEMenuTitleTranslate.log";
 constexpr const wchar_t* kDictFileName = L"SKSEMenuTitleTranslate.json";
 constexpr const wchar_t* kLegacyDictFileName = L"SMFTitleTranslate.json";  // 兼容 v1.6 及更早版本的词典名
-constexpr const wchar_t* kMissingFileName = L"SKSEMenuTitleTranslate_missing.json";
+constexpr const wchar_t* kMissingFileName = L"SKSEMenuTitleTranslate_missing.json";  // 仅当词典无法安全写回时的兜底清单
 constexpr const wchar_t* kIniFileName = L"SKSEMenuTitleTranslate.ini";
 
 // ---------------------------------------------------------------- SKSE ABI
@@ -115,6 +115,7 @@ constexpr int kSmfEventOpenMenu = 1;
 SmfApi g_smf;
 std::wstring g_dir;      // 插件虚拟目录（MO2 下写这里会落 Overwrite）
 std::wstring g_outDir;   // 实际输出目录：默认解析为 mod 的真实目录；失败时退回 g_dir
+std::wstring g_dictFilePath;  // 本次实际使用的词典文件完整路径（新建或已存在）
 
 std::mutex g_mu;
 bool g_dictLoaded = false;
@@ -303,30 +304,109 @@ bool ParseDict(const std::string& src, std::vector<std::pair<std::string, std::s
     }
 }
 
-bool LoadDictionary() {
-    std::wstring path = g_dir + L"\\" + kDictFileName;
+bool FileExistsW(const std::wstring& path) {
+    const DWORD a = GetFileAttributesW(path.c_str());
+    return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+std::string WideToUtf8(const std::wstring& w) {
+    if (w.empty()) return {};
+    int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
+    if (n <= 0) return {};
+    std::string out(static_cast<size_t>(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), out.data(), n, nullptr, nullptr);
+    return out;
+}
+
+bool ReadFileString(const std::wstring& path, std::string& out) {
+    out.clear();
     FILE* f = nullptr;
-    bool legacy = false;
-    if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) {
-        path = g_dir + L"\\" + kLegacyDictFileName;
-        if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) {
-            Log("[warn] 找不到词典 SKSEMenuTitleTranslate.json（也未找到旧名 SMFTitleTranslate.json），本次不翻译");
+    if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) return false;
+    char buf[8192];
+    size_t n = 0;
+    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
+    fclose(f);
+    return true;
+}
+
+// 原子写入：先写 .tmp 再 MoveFileEx 替换；若临时文件方式失败则直接覆盖写
+bool WriteFileStringAtomic(const std::wstring& path, const std::string& data) {
+    const std::wstring tmp = path + L".tmp";
+    FILE* f = nullptr;
+    if (_wfopen_s(&f, tmp.c_str(), L"wb") == 0 && f) {
+        const size_t w = fwrite(data.data(), 1, data.size(), f);
+        fclose(f);
+        if (w == data.size() && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            return true;
+        }
+        DeleteFileW(tmp.c_str());
+    }
+    if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return false;
+    const size_t w = fwrite(data.data(), 1, data.size(), f);
+    fclose(f);
+    return w == data.size();
+}
+
+std::string SerializeDict(const std::vector<std::pair<std::string, std::string>>& pairs) {
+    if (pairs.empty()) return "{}\r\n";
+    std::string out = "{\r\n";
+    for (size_t i = 0; i < pairs.size(); ++i) {
+        out += "  \"";
+        out += EscapeJson(pairs[i].first);
+        out += "\": \"";
+        out += EscapeJson(pairs[i].second);
+        out += (i + 1 < pairs.size()) ? "\",\r\n" : "\"\r\n";
+    }
+    out += "}\r\n";
+    return out;
+}
+
+// 词典文件路径：优先新名；不存在但有旧名则兼容旧名；都没有则准备新建到输出目录（mod 真实目录）
+std::wstring PickExistingOrNewDictPath(bool& exists, bool& isLegacy) {
+    exists = true;
+    isLegacy = false;
+    const std::wstring pNew = g_dir + L"\\" + kDictFileName;
+    if (FileExistsW(pNew)) return pNew;
+    const std::wstring pOld = g_dir + L"\\" + kLegacyDictFileName;
+    if (FileExistsW(pOld)) { isLegacy = true; return pOld; }
+    exists = false;
+    isLegacy = false;
+    return g_outDir + L"\\" + kDictFileName;  // 写到 mod 真实目录，避免落 Overwrite
+}
+
+std::wstring RealDirOfFile(const std::wstring& file);
+
+bool LoadDictionary() {
+    bool exists = false, legacy = false;
+    std::wstring path = PickExistingOrNewDictPath(exists, legacy);
+    std::string src;
+    if (!exists) {
+        // 首次运行：自动创建空词典 {}，用户只需填写/追加，无需手动新建文件
+        src = "{}\r\n";
+        if (!WriteFileStringAtomic(path, src)) {
+            path = g_dir + L"\\" + kDictFileName;  // 真实目录不可写时退回插件目录（MO2 下即 Overwrite）
+            WriteFileStringAtomic(path, src);
+        }
+        Log("[info] 未找到词典文件，已自动创建空词典: %s", WideToUtf8(path).c_str());
+    } else {
+        // 经 VFS 找到的文件转成磁盘真实路径，后续收集线程写回时也直接改 mod 目录里的真文件，不落 Overwrite
+        const std::wstring realDir = RealDirOfFile(path);
+        if (!realDir.empty()) {
+            const auto pos = path.find_last_of(L"\\/");
+            if (pos != std::wstring::npos) path = realDir + L"\\" + path.substr(pos + 1);
+        }
+        if (!ReadFileString(path, src)) {
+            Log("[warn] 无法读取词典文件，本次不翻译: %s", WideToUtf8(path).c_str());
             return false;
         }
-        legacy = true;
     }
-    std::string src;
-    char buf[4096];
-    size_t n = 0;
-    while ((n = fread(buf, 1, sizeof(buf), f)) > 0) src.append(buf, n);
-    fclose(f);
     std::vector<std::pair<std::string, std::string>> raw;
     std::string err;
     if (!ParseDict(src, raw, err)) {
-        Log("[error] 词典解析失败（%s），本次不翻译", err.c_str());
+        Log("[error] 词典解析失败（%s），本次不翻译；请检查 JSON 格式", err.c_str());
         return false;
     }
-    // trim + 去重（同一键后者覆盖前者）+ 丢弃空值（空值视为"保留英文"）
+    // trim + 去重（同一键后者覆盖前者）+ 丢弃空值（空值视为"待填写/保留英文"）
     std::map<std::string, std::string> dedup;
     for (auto& [k0, v0] : raw) {
         std::string k = Trim(k0);
@@ -339,10 +419,11 @@ bool LoadDictionary() {
     {
         std::lock_guard<std::mutex> lock(g_mu);
         g_entries = std::move(entries);
+        g_dictFilePath = path;
         g_dictLoaded = true;
     }
     if (legacy) Log("[info] 正在使用旧文件名 SMFTitleTranslate.json（建议改名为 SKSEMenuTitleTranslate.json）");
-    Log("[info] 词典已载入，共 %zu 条", count);
+    Log("[info] 词典已载入，有效译文 %zu 条（值为空的条目不会改名，填入译文重启后生效）", count);
     return true;
 }
 
@@ -627,33 +708,64 @@ DWORD WINAPI CollectorThread(LPVOID) {
         } while (FindNextFileW(hf, &fd));
         FindClose(hf);
 
-        std::set<std::string> missing;
-        for (const auto& s : found) {
-            if (!known.count(s)) missing.insert(s);
+        std::wstring dictPath;
+        {
+            std::lock_guard<std::mutex> lock(g_mu);
+            dictPath = g_dictFilePath.empty() ? (g_outDir + L"\\" + kDictFileName) : g_dictFilePath;
         }
 
-        // 输出可直接补译的 JSON 模板（键=原文，值留空）
-        std::string out = "\xEF\xBB\xBF{\r\n";
-        size_t idx = 0;
-        for (const auto& s : missing) {
-            out += "  \"";
-            out += EscapeJson(s);
-            out += (++idx < missing.size()) ? "\": \"\",\r\n" : "\": \"\"\r\n";
+        // 重新读取磁盘上的词典，避免覆盖用户在扫描期间刚填写的译文
+        std::string src;
+        std::vector<std::pair<std::string, std::string>> raw;
+        std::string err;
+        bool canMerge = true;
+        if (FileExistsW(dictPath)) {
+            if (!ReadFileString(dictPath, src) || !ParseDict(src, raw, err)) {
+                canMerge = false;
+                Log("[warn] 词典文件当前无法解析（可能正在编辑中），不覆盖原文件（%s）", err.c_str());
+            }
+        } else {
+            raw.clear();  // 词典被移走则重建
         }
-        out += "}\r\n";
-        std::wstring outPath = g_outDir + L"\\" + kMissingFileName;
-        FILE* f = nullptr;
-        if (_wfopen_s(&f, outPath.c_str(), L"wb") != 0 || !f) {
-            if (g_outDir != g_dir) {
-                outPath = g_dir + L"\\" + kMissingFileName;
-                _wfopen_s(&f, outPath.c_str(), L"wb");
+
+        std::set<std::string> existingKeys;
+        for (const auto& kv : raw) existingKeys.insert(kv.first);
+
+        size_t added = 0;
+        for (const auto& name : found) {  // found 已排除有非空译文的条目
+            if (!existingKeys.count(name)) {
+                raw.emplace_back(name, std::string());  // 值为空，LoadDictionary 会忽略
+                existingKeys.insert(name);
+                ++added;
             }
         }
-        if (f) {
-            fwrite(out.data(), 1, out.size(), f);
-            fclose(f);
+
+        bool wrote = false;
+        if (canMerge && added > 0) {
+            wrote = WriteFileStringAtomic(dictPath, SerializeDict(raw));
+            if (!wrote) Log("[warn] 词典写回失败: %s", WideToUtf8(dictPath).c_str());
+        } else if (canMerge) {
+            wrote = true;  // 无需新增，也不动用户文件
         }
-        Log("[info] 扫描了 %zu 个插件文件，发现 %zu 个未翻译的菜单名，模板已写入 SKSEMenuTitleTranslate_missing.json", files, missing.size());
+
+        if (!wrote) {
+            // 兜底：词典正被编辑或不可写时，把全部未译项写到 missing.json，不丢信息
+            std::vector<std::pair<std::string, std::string>> fb;
+            for (const auto& kv : raw) if (Trim(kv.second).empty()) fb.emplace_back(kv.first, std::string());
+            for (const auto& name : found) fb.emplace_back(name, std::string());
+            std::sort(fb.begin(), fb.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+            fb.erase(std::unique(fb.begin(), fb.end(), [](const auto& a, const auto& b) { return a.first == b.first; }), fb.end());
+            const std::string out = SerializeDict(fb);
+            std::wstring fbPath = g_outDir + L"\\" + kMissingFileName;
+            if (!WriteFileStringAtomic(fbPath, out)) WriteFileStringAtomic(g_dir + L"\\" + kMissingFileName, out);
+            Log("[warn] 已改为输出兜底清单 SKSEMenuTitleTranslate_missing.json（%zu 项）", fb.size());
+        }
+        if (added > 0 && wrote) {
+            Log("[info] 扫描了 %zu 个插件文件：已向词典追加 %zu 个未翻译标题（值为空），填入译文重启后生效: %s",
+                files, added, WideToUtf8(dictPath).c_str());
+        } else {
+            Log("[info] 扫描了 %zu 个插件文件：没有新增未翻译标题", files);
+        }
     } catch (...) {
         Log("[error] 缺失标题收集线程异常，已终止");
     }
@@ -707,7 +819,7 @@ void OnSkseMessage(SKSEMessagingInterface::Message* msg) {
 // 本插件不使用任何游戏结构 / 硬编码地址，声明为版本无关（仅签名级、无结构依赖）。
 extern "C" __declspec(dllexport) SKSEPluginVersionData SKSEPlugin_Version = {
     SKSEPluginVersionData::kVersion,
-    0x00010700,
+    0x00010800,
     "SKSEMenuTitleTranslate",
     "QINHEQWE",
     "",
