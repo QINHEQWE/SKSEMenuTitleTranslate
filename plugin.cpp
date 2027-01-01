@@ -21,9 +21,11 @@
 #include <utility>
 #include <vector>
 
+#include "lang_tables.h"
+
 namespace {
 
-constexpr const char* kPluginVersionText = "2.1.0";
+constexpr const char* kPluginVersionText = "2.2.0";
 constexpr const wchar_t* kLogFileName = L"SKSEMenuTitleTranslate.log";
 constexpr const wchar_t* kDictFileName = L"SKSEMenuTitleTranslate.json";
 constexpr const wchar_t* kLegacyDictFileName = L"SMFTitleTranslate.json";  // 兼容 v1.6 及更早版本的词典名
@@ -135,13 +137,14 @@ struct SmfApi {
     bool (*BeginTabItem)(const char* label, bool* pOpen, int flags) = nullptr;
     void (*EndTabItem)() = nullptr;
     void (*EndTabBar)() = nullptr;
+    bool (*ComboStrArr)(const char* label, int* cur, const char* const items[], int count, int popupMaxHeight) = nullptr;
 
     bool Ready() const { return module && RenameSection && GetSectionFlags && RegisterEventPriority; }
     bool UiReady() const {
         return module && RenameSection && GetSectionFlags && AddSectionItem && TextUnformatted && Button &&
                InputTextWithHint && SameLine && Separator && SetNextItemWidth && IsItemDeactivatedAfterEdit &&
                PushStyleColorU32 && PopStyleColor && ProgressBar && SeparatorText && SmallButton &&
-               BeginTabBar && BeginTabItem && EndTabItem && EndTabBar;
+               BeginTabBar && BeginTabItem && EndTabItem && EndTabBar && ComboStrArr;
     }
 };
 
@@ -468,6 +471,151 @@ bool LoadDictionary() {
 }
 
 // ---------------------------------------------------------------- 应用翻译
+std::string g_langSetting = "auto";           // "auto" 或 kLangCodes 之一
+std::atomic<int> g_activeLangIdx{0};          // kLangTables 索引（0..kLangCount-1）
+
+std::string ToLowerStr(std::string s) { for (char& c : s) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a'); return s; }
+
+int FindLangIndexByCode(const std::string& code) {
+    for (int i = 0; i < kLangCount; ++i) if (code == kLangCodes[i]) return i;
+    return -1;
+}
+
+int ResolveAutoLangIndex() {
+    wchar_t buf[LOCALE_NAME_MAX_LENGTH] = {};
+    std::string loc;
+    const int n = GetUserDefaultLocaleName(buf, LOCALE_NAME_MAX_LENGTH);
+    if (n > 0) {
+        int u8n = WideCharToMultiByte(CP_UTF8, 0, buf, n, nullptr, 0, nullptr, nullptr);
+        if (u8n > 0) { loc.resize(static_cast<size_t>(u8n)); WideCharToMultiByte(CP_UTF8, 0, buf, n, loc.data(), u8n, nullptr, nullptr); }
+        loc = ToLowerStr(loc);
+    }
+    if (loc.rfind("zh", 0) == 0) {
+        if (loc.find("tw") != std::string::npos || loc.find("hk") != std::string::npos ||
+            loc.find("mo") != std::string::npos || loc.find("hant") != std::string::npos) return FindLangIndexByCode("zht");
+        return FindLangIndexByCode("zhs");
+    }
+    auto hasPrefix = [&](const char* pre) { return loc.rfind(pre, 0) == 0; };
+    if (hasPrefix("ja")) return FindLangIndexByCode("ja");
+    if (hasPrefix("ko")) return FindLangIndexByCode("ko");
+    if (hasPrefix("de")) return FindLangIndexByCode("de");
+    if (hasPrefix("fr")) return FindLangIndexByCode("fr");
+    if (hasPrefix("it")) return FindLangIndexByCode("it");
+    if (hasPrefix("es")) return FindLangIndexByCode("es");
+    if (hasPrefix("pl")) return FindLangIndexByCode("pl");
+    if (hasPrefix("ru")) return FindLangIndexByCode("ru");
+    if (hasPrefix("pt")) return FindLangIndexByCode(loc.find("br") != std::string::npos ? "ptbr" : "pt");
+    if (hasPrefix("hu")) return FindLangIndexByCode("hu");
+    if (hasPrefix("tr")) return FindLangIndexByCode("tr");
+    if (hasPrefix("uk")) return FindLangIndexByCode("uk");
+    if (hasPrefix("ar")) return FindLangIndexByCode("ar");
+    return FindLangIndexByCode("en");
+}
+
+void ApplyLanguageSetting() {
+    const std::string code = ToLowerStr(Trim(g_langSetting));
+    if (code != "auto") {
+        const int idx = FindLangIndexByCode(code);
+        if (idx >= 0) { g_activeLangIdx.store(idx); return; }
+    }
+    const int autoIdx = ResolveAutoLangIndex();
+    g_activeLangIdx.store(autoIdx >= 0 ? autoIdx : 0);
+}
+
+// 自写 ini 文本级解析（不用 GetPrivateProfileString 避免系统缓存，且不丢注释与 OutputDir）
+std::wstring GetIniRealPathForWrite() {
+    const std::wstring virtualIni = g_dir + L"\\" + kIniFileName;
+    const std::wstring realDir = RealDirOfFile(virtualIni);
+    if (!realDir.empty()) return realDir + L"\\" + kIniFileName;
+    return g_outDir + L"\\" + kIniFileName;
+}
+
+void LoadLanguageFromIni() {
+    g_langSetting = "auto";
+    const std::wstring iniPath = g_dir + L"\\" + kIniFileName;
+    std::string src;
+    if (!FileExistsW(iniPath) || !ReadFileString(iniPath, src)) { ApplyLanguageSetting(); return; }
+    bool inGeneral = false;
+    size_t pos = 0;
+    while (pos <= src.size()) {
+        size_t end = src.find('\n', pos);
+        if (end == std::string::npos) end = src.size();
+        std::string line = Trim(src.substr(pos, end - pos));
+        while (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty() && line[0] != ';' && line[0] != '#') {
+            if (line.front() == '[') inGeneral = (ToLowerStr(line) == "[general]");
+            else if (inGeneral) {
+                const auto eq = line.find('=');
+                if (eq != std::string::npos && ToLowerStr(Trim(line.substr(0, eq))) == "slanguage") {
+                    g_langSetting = Trim(line.substr(eq + 1));
+                    break;
+                }
+            }
+        }
+        if (end == src.size()) break;
+        pos = end + 1;
+    }
+    ApplyLanguageSetting();
+}
+
+bool SaveLanguageToIni(const std::string& code) {
+    const std::wstring iniPath = GetIniRealPathForWrite();
+    std::string src;
+    if (FileExistsW(iniPath)) ReadFileString(iniPath, src);
+
+    std::vector<std::string> lines;
+    size_t pos = 0;
+    while (pos < src.size()) {
+        size_t end = src.find('\n', pos);
+        if (end == std::string::npos) end = src.size();
+        std::string line = src.substr(pos, end - pos);
+        while (!line.empty() && line.back() == '\r') line.pop_back();
+        lines.push_back(line);
+        pos = end + 1;
+    }
+
+    bool inGeneral = false, foundGen = false, replaced = false;
+    std::vector<std::string> out;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const std::string tr = Trim(lines[i]);
+        if (!tr.empty() && tr.front() == '[') {
+            if (inGeneral && foundGen && !replaced) { out.push_back("sLanguage=" + code); replaced = true; }
+            inGeneral = (ToLowerStr(tr) == "[general]");
+            if (inGeneral) foundGen = true;
+            out.push_back(lines[i]);
+            continue;
+        }
+        bool isKey = false;
+        if (inGeneral && !tr.empty() && tr[0] != ';' && tr[0] != '#') {
+            const auto eq = tr.find('=');
+            if (eq != std::string::npos && ToLowerStr(Trim(tr.substr(0, eq))) == "slanguage") isKey = true;
+        }
+        if (isKey) {
+            if (!replaced) { out.push_back("sLanguage=" + code); replaced = true; }
+        } else {
+            out.push_back(lines[i]);
+        }
+    }
+    if (!foundGen) {
+        out.push_back("[General]");
+        out.push_back("sLanguage=" + code);
+    } else if (!replaced) {
+        out.push_back("sLanguage=" + code);
+    }
+
+    std::string joined;
+    for (const auto& l : out) { joined += l; joined += "\r\n"; }
+    return WriteFileStringAtomic(iniPath, joined);
+}
+
+void SetLanguageSetting(const std::string& code) {
+    g_langSetting = code;
+    ApplyLanguageSetting();
+    const bool ok = SaveLanguageToIni(code);
+    Log("[info] UI language changed: sLanguage=%s (save ini: %s, activeIdx=%d)",
+        code.c_str(), ok ? "ok" : "failed", g_activeLangIdx.load());
+}
+
 std::string MakeTargetPath(const std::string& origPath, const std::string& newLeaf) {
     const auto pos = origPath.find_last_of('/');
     if (pos == std::string::npos) return newLeaf;
@@ -476,6 +624,24 @@ std::string MakeTargetPath(const std::string& origPath, const std::string& newLe
 
 // ---------------------------------------------------------------- 实时编辑页：模型层（与 ImGui 解耦，可单测）
 constexpr int kInputFlagEnterReturnsTrue = (1 << 6);  // 已核对 SMF 随附头文件 ImGuiInputTextFlags_EnterReturnsTrue = 1 << 6
+
+
+const Lang& T() {
+    int i = g_activeLangIdx.load();
+    if (i < 0 || i >= kLangCount) i = 0;
+    return kLangTables[i];
+}
+
+// 把模板中的 {} 依次替换为参数（不用 printf 格式串，零格式串崩溃风险）
+std::string FillTmpl(const std::string& tmpl, std::initializer_list<std::string> vals) {
+    std::string out = tmpl;
+    for (const auto& v : vals) {
+        const auto pos = out.find("{}");
+        if (pos == std::string::npos) break;
+        out.replace(pos, 2, v);
+    }
+    return out;
+}
 
 struct UiRow {
     std::string origKey;       // 词典原始键（原文）
@@ -506,15 +672,11 @@ std::string LeafOfPath(const std::string& path) {
 }
 
 // 校验非空译文作为 SMF 名称段是否合法；返回空串=合法，否则为错误原因
-std::string ValidateLeafText(const std::string& s) {
-    if (s.empty()) return {};
-    for (unsigned char c : s) {
-        if (c < 0x20 || c == 0x7F) return "译文不能包含换行、制表符等控制字符";
-    }
-    if (s.find('/') != std::string::npos || s.find('\\') != std::string::npos) {
-        return "译文不能包含 / 或 \\（SMF 路径分隔符）";
-    }
-    return {};
+int ValidateLeafText(const std::string& s) {
+    if (s.empty()) return 0;
+    for (unsigned char c : s) if (c < 0x20 || c == 0x7F) return 1;
+    if (s.find('/') != std::string::npos || s.find('\\') != std::string::npos) return 2;
+    return 0;
 }
 
 
@@ -621,8 +783,8 @@ void SyncUiRowsFromDisk(bool preserveDirty) {
         SetRowBuf(r, v);
         r.currentPath = ResolveCurrentPath(k, v);
         if (!v.empty()) {
-            if (r.currentPath != k) r.message = std::string("当前已生效: ") + r.currentPath;
-            else r.message = "译文已存入词典（当前菜单尚未应用或对应分区未加载）";
+            if (r.currentPath != k) r.message = std::string(T().msgActivePrefix) + r.currentPath;
+            else r.message = T().msgDictReady;
         } else r.message.clear();
         r.messageIsError = false;
 
@@ -644,9 +806,9 @@ void SyncUiRowsFromDisk(bool preserveDirty) {
 // 结果先记入 toSave，由调用方统一 SaveEntriesToDictionary 落盘，避免每行写一次文件。
 bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::string, std::string>& toSave) {
     const std::string newVal = Trim(desiredValRaw);
-    const std::string valErr = ValidateLeafText(newVal);
-    if (!valErr.empty()) {
-        r.message = "未应用：" + valErr + "（词典未改动）";
+    const int valErr = ValidateLeafText(newVal);
+    if (valErr != 0) {
+        r.message = (valErr == 1) ? T().errCtrl : T().errSlash;
         r.messageIsError = true;
         return false;
     }
@@ -666,12 +828,12 @@ bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::str
             // 若目标正是本条词典已有的译文路径，则视为已生效
             if (Trim(r.value) == newVal && !newVal.empty()) {
                 r.currentPath = targetPath;
-                r.message = "已处于目标译文状态，已同步词典";
+                r.message = T().msgTargetNow;
                 r.messageIsError = false;
                 toSave[r.origKey] = newVal;
                 return true;
             }
-            r.message = "未应用：原文不在菜单中，且目标译名已被其它分区占用（词典未改动）";
+            r.message = T().msgNoSrcDup;
             r.messageIsError = true;
             return false;
         }
@@ -685,7 +847,7 @@ bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::str
             g_applied.erase(r.origKey);  // 尚未在菜单里落地，保持可被 ApplyOnce 重试
             g_lastAppliedTarget.erase(r.origKey);
         }
-        r.message = "已写入词典：当前菜单未找到该原文分区，启用对应 mod 后将自动生效";
+        r.message = T().msgSavedOnly;
         r.messageIsError = false;
         return true;
     }
@@ -697,7 +859,7 @@ bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::str
         SetRowBuf(r, newVal);
         r.currentPath = srcPath;
         { std::lock_guard<std::mutex> lock(g_mu); if (newVal.empty()) { g_applied.erase(r.origKey); g_lastAppliedTarget.erase(r.origKey); } else { g_applied.insert(r.origKey); g_lastAppliedTarget[r.origKey] = targetPath; } }
-        r.message = newVal.empty() ? "原本就是英文，已同步词典" : "标题已是该译文，已同步词典";
+        r.message = newVal.empty() ? T().msgWasEn : T().msgSynced;
         r.messageIsError = false;
         return true;
     }
@@ -713,12 +875,12 @@ bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::str
             if (newVal.empty()) { g_applied.erase(r.origKey); g_lastAppliedTarget.erase(r.origKey); }
             else { g_applied.insert(r.origKey); g_lastAppliedTarget[r.origKey] = targetPath; }
         }
-        r.message = newVal.empty() ? "已恢复英文并更新词典（重启保持）" : "已实时改名并写入词典（重启保持）";
+        r.message = newVal.empty() ? T().msgRestored : T().msgApplied;
         r.messageIsError = false;
         return true;
     }
 
-    r.message = "应用失败：与其他标题重名或被 SMF 拒绝（词典未改动）";
+    r.message = T().msgDupFail;
     r.messageIsError = true;
     return false;
 }
@@ -738,7 +900,7 @@ void ApplyOnce() {
     }
     for (const auto& [orig, trans] : snapshot) {
         if (orig == trans) continue;
-        if (!ValidateLeafText(Trim(trans)).empty()) {
+        if (ValidateLeafText(Trim(trans)) != 0) {
             if (WarnOnce("slash:" + orig)) Log("[warn] 译文含非法字符（/ 或 \\ 或控制符），已跳过: %s -> %s", orig.c_str(), trans.c_str());
             continue;
         }
@@ -1210,17 +1372,17 @@ bool StartCollector(bool manual) {
 void FlushUpdatesToDisk(const std::map<std::string, std::string>& toSave) {
     if (toSave.empty()) return;
     if (SaveEntriesToDictionary(toSave)) {
-        g_banner = "已写入词典文件（重启游戏后依然生效）。";
+        g_banner = T().bannerSaved;
         g_bannerError = false;
     } else {
-        g_banner = "警告：词典文件写盘失败（可能被外部编辑占用），磁盘文件未改动；菜单里已改的部分重启后会还原！";
+        g_banner = T().bannerWriteFail;
         g_bannerError = true;
         // 内存 g_entries 同步为菜单当前已生效的状态，避免下次 ApplyOnce 把刚改的标题又改回旧值；
         // 同时在对应行提示里标明未持久化，重启后会还原。
         std::map<std::string, std::string> curVals;
         for (auto& r : g_uiRows) {
             if (toSave.count(r.origKey)) {
-                r.message = "注意：写词典失败，本次改动重启后会还原！";
+                r.message = T().rowWriteFail;
                 r.messageIsError = true;
             }
             std::string v = Trim(r.value);
@@ -1249,25 +1411,37 @@ void __stdcall RenderTranslatorPage() {
         }
         const size_t nTodo = (nTotal >= nDone) ? (nTotal - nDone) : 0;
 
-        // ---------------- 顶部仪表盘 ----------------
-        smf.SeparatorText("翻译概览");
+        // ---------------- 语言下拉框（仿 LongLegSeatedFix：实时切换并写回 ini） ----------------
         {
-            std::string seg = "总计 " + std::to_string(nTotal) + "   ";
-            smf.TextUnformatted(seg.c_str(), nullptr);
+            int cur = 0;
+            for (int i = 0; i < kLangComboCount; ++i) {
+                if (g_langSetting == kLangComboCodes[i]) { cur = i; break; }
+            }
+            const std::string cbLabel = std::string(T().langLabel) + "##smtt_lang_combo";
+            smf.SetNextItemWidth(240.0f);
+            if (smf.ComboStrArr(cbLabel.c_str(), &cur, kLangComboNames, kLangComboCount, 12)) {
+                if (cur >= 0 && cur < kLangComboCount) SetLanguageSetting(kLangComboCodes[cur]);
+            }
+        }
+
+        // ---------------- 顶部仪表盘 ----------------
+        smf.SeparatorText(T().overview);
+        {
+            smf.TextUnformatted((std::string(T().stTotal) + std::to_string(nTotal) + "   ").c_str(), nullptr);
             smf.SameLine(0.0f, 0.0f);
             {
                 ScopedColor c(smf, kColGreen);
-                smf.TextUnformatted(("已翻译 " + std::to_string(nDone) + "   ").c_str(), nullptr);
+                smf.TextUnformatted((std::string(T().stDone) + std::to_string(nDone) + "   ").c_str(), nullptr);
             }
             smf.SameLine(0.0f, 0.0f);
             {
                 ScopedColor c(smf, nTodo > 0 ? kColAmber : kColMuted);
-                smf.TextUnformatted(("未翻译 " + std::to_string(nTodo) + "   ").c_str(), nullptr);
+                smf.TextUnformatted((std::string(T().stTodo) + std::to_string(nTodo) + "   ").c_str(), nullptr);
             }
             smf.SameLine(0.0f, 0.0f);
             {
                 ScopedColor c(smf, nDirty > 0 ? kColBlue : kColMuted);
-                smf.TextUnformatted(("未提交修改 " + std::to_string(nDirty)).c_str(), nullptr);
+                smf.TextUnformatted((std::string(T().stDirty) + std::to_string(nDirty)).c_str(), nullptr);
             }
         }
         {
@@ -1278,15 +1452,14 @@ void __stdcall RenderTranslatorPage() {
         }
 
         // ---------------- 操作工具栏 ----------------
-        smf.SeparatorText("操作");
+        smf.SeparatorText(T().actions);
         bool isCollecting = false;
         {
             std::lock_guard<std::mutex> lock(g_mu);
             isCollecting = g_collecting;
         }
 
-        // 第一排按钮：应用修改、扫描新标题（## 后缀固定 ID 不变，保证 ImGui 状态与测试定位稳定）
-        const std::string applyLabel = "应用修改 (" + std::to_string(nDirty) + ")##smtt_btn_apply";
+        const std::string applyLabel = FillTmpl(T().applyBtn, {std::to_string(nDirty)}) + "##smtt_btn_apply";
         if (smf.Button(applyLabel.c_str(), ImVec2{0.0f, 0.0f})) {
             std::map<std::string, std::string> toSave;
             size_t okCnt = 0, failCnt = 0;
@@ -1295,27 +1468,28 @@ void __stdcall RenderTranslatorPage() {
                 if (ApplyRowModel(r, std::string(r.buf), toSave)) ++okCnt; else ++failCnt;
             }
             FlushUpdatesToDisk(toSave);
-            std::string extra = "本次处理 " + std::to_string(okCnt + failCnt) + " 项：成功 " + std::to_string(okCnt) + " 项";
-            if (failCnt > 0) extra += "，未应用 " + std::to_string(failCnt) + " 项（见对应行提示）";
-            extra += "。";
+            const std::string extra = (failCnt > 0)
+                ? FillTmpl(T().fmtBatchPartial, {std::to_string(okCnt + failCnt), std::to_string(okCnt), std::to_string(failCnt)})
+                : FillTmpl(T().fmtBatchOk, {std::to_string(okCnt + failCnt), std::to_string(okCnt)});
             if (!g_bannerError) g_banner = extra; else g_banner += " " + extra;
         }
         smf.SameLine(0.0f, -1.0f);
-        if (smf.Button("扫描新标题##smtt_btn_scan", ImVec2{0.0f, 0.0f})) {
+        const std::string scanLabel = std::string(T().scanBtn) + "##smtt_btn_scan";
+        if (smf.Button(scanLabel.c_str(), ImVec2{0.0f, 0.0f})) {
             if (isCollecting) {
-                g_banner = "后台正在扫描中，请稍候…";
+                g_banner = T().bannerScanBusy;
                 g_bannerError = false;
             } else if (StartCollector(true)) {
-                g_banner = "已开始后台扫描插件 DLL（不卡菜单），完成后新标题会自动追加到下方列表。";
+                g_banner = T().bannerScanStart;
                 g_bannerError = false;
             } else {
-                g_banner = "当前无法启动扫描（词典未成功载入，请先修正 JSON 语法后点「从文件重载词典」）。";
+                g_banner = T().bannerScanFail;
                 g_bannerError = true;
             }
         }
 
-        // 第二排按钮：全部恢复英文、从文件重载词典
-        if (smf.Button("全部恢复英文##smtt_btn_reset", ImVec2{0.0f, 0.0f})) {
+        const std::string resetLabel = std::string(T().resetBtn) + "##smtt_btn_reset";
+        if (smf.Button(resetLabel.c_str(), ImVec2{0.0f, 0.0f})) {
             std::map<std::string, std::string> toSave;
             size_t resetCnt = 0;
             for (auto& r : g_uiRows) {
@@ -1324,26 +1498,27 @@ void __stdcall RenderTranslatorPage() {
             }
             FlushUpdatesToDisk(toSave);
             if (!g_bannerError) {
-                g_banner = "已恢复 " + std::to_string(resetCnt) + " 项为英文原名，并同步清空词典对应译文（键名保留，方便以后重填）。";
+                g_banner = FillTmpl(T().fmtResetDone, {std::to_string(resetCnt)});
                 g_bannerError = false;
             }
         }
         smf.SameLine(0.0f, -1.0f);
-        if (smf.Button("从文件重载词典##smtt_btn_reload", ImVec2{0.0f, 0.0f})) {
+        const std::string reloadLabel = std::string(T().reloadBtn) + "##smtt_btn_reload";
+        if (smf.Button(reloadLabel.c_str(), ImVec2{0.0f, 0.0f})) {
             if (LoadDictionary()) {
                 ApplyOnce();
-                SyncUiRowsFromDisk(false);  // 显式重载：丢弃未提交编辑
-                g_banner = "已从 SKSEMenuTitleTranslate.json 重新载入词典并应用（未提交的输入已重置）。";
+                SyncUiRowsFromDisk(false);
+                g_banner = T().bannerReloadOk;
                 g_bannerError = false;
             } else {
-                g_banner = "词典文件读取/解析失败，未覆盖当前列表，请检查 JSON 语法。";
+                g_banner = T().bannerReloadFail;
                 g_bannerError = true;
             }
         }
         smf.SameLine(0.0f, -1.0f);
         {
             ScopedColor c(smf, isCollecting ? kColBlue : kColMuted);
-            smf.TextUnformatted(isCollecting ? "（后台扫描中…）" : "", nullptr);
+            smf.TextUnformatted(isCollecting ? T().scanningSuffix : "", nullptr);
         }
 
         if (!g_banner.empty()) {
@@ -1352,13 +1527,12 @@ void __stdcall RenderTranslatorPage() {
         }
 
         // ---------------- 过滤 + 标签页 ----------------
-        smf.SeparatorText("标题列表（输入回车或点出输入框即生效）");
+        smf.SeparatorText(T().listHeader);
         smf.SetNextItemWidth(360.0f);
-        smf.InputTextWithHint("##smtt_filter", "搜索过滤（按英文原文或输入框文字）", g_filterBuf, sizeof(g_filterBuf), 0, nullptr, nullptr);
+        smf.InputTextWithHint("##smtt_filter", T().filterHint, g_filterBuf, sizeof(g_filterBuf), 0, nullptr, nullptr);
 
         const std::string filterLower = LowerAscii(g_filterBuf);
 
-        // 抽出行渲染函数：mode 0=待翻译, 1=已翻译, 2=全部；绝不重排/增删 g_uiRows，保证 buf 指针稳定
         auto renderRows = [&](int mode) {
             size_t shown = 0;
             for (size_t i = 0; i < g_uiRows.size(); ++i) {
@@ -1372,9 +1546,8 @@ void __stdcall RenderTranslatorPage() {
                 }
                 ++shown;
 
-                // 第一行：状态徽标（颜色 + 文字双区分） + 英文原名对照
                 {
-                    const char* badge = r.IsDirty() ? "[未提交] " : (r.value.empty() ? "[待译] " : "[已译] ");
+                    const char* badge = r.IsDirty() ? T().badgeDirty : (r.value.empty() ? T().badgeTodo : T().badgeDone);
                     std::uint32_t col = r.IsDirty() ? kColBlue : (r.value.empty() ? kColAmber : kColGreen);
                     ScopedColor c(smf, col);
                     smf.TextUnformatted(badge, nullptr);
@@ -1382,44 +1555,38 @@ void __stdcall RenderTranslatorPage() {
                 smf.SameLine(0.0f, 0.0f);
                 {
                     ScopedColor c(smf, kColMuted);
-                    smf.TextUnformatted(("原文: " + r.origKey).c_str(), nullptr);
+                    smf.TextUnformatted((std::string(T().origPrefix) + r.origKey).c_str(), nullptr);
                 }
 
-                // 第二行：译文输入框 + 行内「应用」「清除」小按钮 + 状态提示
                 smf.SetNextItemWidth(380.0f);
                 const std::string label = "##smtt_val_" + std::to_string(i);
                 const bool enterPressed = smf.InputTextWithHint(
-                    label.c_str(), "填入译文（留空恢复英文）", r.buf, sizeof(r.buf),
+                    label.c_str(), T().inputHint, r.buf, sizeof(r.buf),
                     kInputFlagEnterReturnsTrue, nullptr, nullptr);
-                // 必须紧跟输入框控件调用 IsItem*，放在 SameLine/Button/Text 之前！
                 const bool focusLostAfterEdit = smf.IsItemDeactivatedAfterEdit();
 
                 smf.SameLine(0.0f, -1.0f);
-                if (smf.SmallButton(("应用##smtt_row_apply_" + std::to_string(i)).c_str())) {
+                if (smf.SmallButton((std::string(T().rowApply) + "##smtt_row_apply_" + std::to_string(i)).c_str())) {
                     if (r.IsDirty()) {
                         std::map<std::string, std::string> toSave;
                         if (ApplyRowModel(r, std::string(r.buf), toSave)) FlushUpdatesToDisk(toSave);
-                        else { g_banner = "该行未应用，见下方提示（词典未改动）。"; g_bannerError = true; }
+                        else { g_banner = T().rowNotApplied; g_bannerError = true; }
                     } else {
-                        r.message = "无未提交改动";
+                        r.message = T().msgNoDirty;
                         r.messageIsError = false;
                     }
                 }
                 smf.SameLine(0.0f, -1.0f);
-                if (smf.SmallButton(("清除##smtt_row_clear_" + std::to_string(i)).c_str())) {
+                if (smf.SmallButton((std::string(T().rowClear) + "##smtt_row_clear_" + std::to_string(i)).c_str())) {
                     std::map<std::string, std::string> toSave;
                     if (ApplyRowModel(r, std::string(), toSave)) FlushUpdatesToDisk(toSave);
                 }
 
-                // 回车或失焦提交（enterPressed / focusLostAfterEdit 已提前取值，不受后续控件影响）
                 if (enterPressed || focusLostAfterEdit) {
                     if (r.IsDirty()) {
                         std::map<std::string, std::string> toSave;
                         if (ApplyRowModel(r, std::string(r.buf), toSave)) FlushUpdatesToDisk(toSave);
-                        else {
-                            g_banner = "有 1 项未应用，请查看该行的提示（词典未改动）。";
-                            g_bannerError = true;
-                        }
+                        else { g_banner = T().bannerRowFail; g_bannerError = true; }
                     }
                 }
 
@@ -1432,25 +1599,23 @@ void __stdcall RenderTranslatorPage() {
             }
             if (shown == 0) {
                 if (mode == 0) {
-                    ScopedColor c(smf, kColGreen);
-                    smf.TextUnformatted(g_uiRows.empty() ? "词典暂无条目（点「扫描新标题」自动收集，或手动往 JSON 添加）。"
-                                                        : "太好了，当前没有待翻译的标题！", nullptr);
+                    ScopedColor c(smf, g_uiRows.empty() ? kColMuted : kColGreen);
+                    smf.TextUnformatted(g_uiRows.empty() ? T().emptyDict : T().noTodo, nullptr);
                 } else {
                     ScopedColor c(smf, kColMuted);
-                    smf.TextUnformatted(g_uiRows.empty() ? "词典暂无条目。" : "本分类下暂无条目（或均被过滤条件筛掉）。", nullptr);
+                    smf.TextUnformatted(g_uiRows.empty() ? T().emptyDict : T().emptyCategory, nullptr);
                 }
             }
         };
 
         if (smf.BeginTabBar("##smtt_tabbar", 0)) {
-            // ImGui 铁律：BeginTabItem 返回 true 时才调 EndTabItem；此处每个 if 块内立即配对，绝不跨 return
-            const std::string t1 = "待翻译 (" + std::to_string(nTodo) + ")##smtt_tab_todo";
+            const std::string t1 = std::string(T().tabTodo) + " (" + std::to_string(nTodo) + ")##smtt_tab_todo";
             if (smf.BeginTabItem(t1.c_str(), nullptr, 0)) { renderRows(0); smf.EndTabItem(); }
 
-            const std::string t2 = "已翻译 (" + std::to_string(nDone) + ")##smtt_tab_done";
+            const std::string t2 = std::string(T().tabDone) + " (" + std::to_string(nDone) + ")##smtt_tab_done";
             if (smf.BeginTabItem(t2.c_str(), nullptr, 0)) { renderRows(1); smf.EndTabItem(); }
 
-            const std::string t3 = "全部 (" + std::to_string(nTotal) + ")##smtt_tab_all";
+            const std::string t3 = std::string(T().tabAll) + " (" + std::to_string(nTotal) + ")##smtt_tab_all";
             if (smf.BeginTabItem(t3.c_str(), nullptr, 0)) { renderRows(2); smf.EndTabItem(); }
 
             smf.EndTabBar();
@@ -1495,6 +1660,7 @@ void AttachToSmf() {
     g_smf.BeginTabItem = reinterpret_cast<decltype(g_smf.BeginTabItem)>(GetProcAddress(g_smf.module, "igBeginTabItem"));
     g_smf.EndTabItem = reinterpret_cast<decltype(g_smf.EndTabItem)>(GetProcAddress(g_smf.module, "igEndTabItem"));
     g_smf.EndTabBar = reinterpret_cast<decltype(g_smf.EndTabBar)>(GetProcAddress(g_smf.module, "igEndTabBar"));
+    g_smf.ComboStrArr = reinterpret_cast<decltype(g_smf.ComboStrArr)>(GetProcAddress(g_smf.module, "igCombo_Str_arr"));
     if (g_smf.UiReady()) {
         g_smf.AddSectionItem(kPageSectionName, &RenderTranslatorPage);
         Log("[info] 已注册菜单内实时编辑页：%s（展开「菜单标题翻译」后点「实时编辑」即可实时改标题）", kPageSectionName);
@@ -1518,7 +1684,7 @@ void OnSkseMessage(SKSEMessagingInterface::Message* msg) {
 // 本插件不使用任何游戏结构 / 硬编码地址，声明为版本无关（仅签名级、无结构依赖）。
 extern "C" __declspec(dllexport) SKSEPluginVersionData SKSEPlugin_Version = {
     SKSEPluginVersionData::kVersion,
-    0x00020100,
+    0x00020200,
     "SKSEMenuTitleTranslate",
     "QINHEQWE",
     "",
@@ -1534,7 +1700,8 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse)
         g_dir = GetOwnDir();
         g_outDir = ResolveOutputDir(g_dir);
         TryTruncateLog(g_outDir);  // 只清理实际使用的输出目录，不再往 Overwrite 写空文件
-        Log("[info] SKSEMenuTitleTranslate %s loaded", kPluginVersionText);
+        LoadLanguageFromIni();
+        Log("[info] SKSEMenuTitleTranslate %s loaded (ui sLanguage=%s, activeIdx=%d)", kPluginVersionText, g_langSetting.c_str(), g_activeLangIdx.load());
         Log("[info] 输出目录：%s", g_outDir == g_dir ? "插件目录（虚拟，MO2 下即 Overwrite）" : "插件所在真实目录");
         auto* messaging = static_cast<SKSEMessagingInterface*>(skse->QueryInterface(kInterface_Messaging));
         if (!messaging) { Log("[error] 无法取得 SKSE Messaging 接口"); return false; }

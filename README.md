@@ -76,7 +76,7 @@
 
 ## 编译
 
-无需 vcpkg、CommonLibSSE、Address Library；`plugin.cpp` 自包含（只含 Win32 和最小 SKSE/SMF ABI 声明）。
+无需 vcpkg、CommonLibSSE、Address Library；`plugin.cpp`（及内嵌界面多语言头文件 `lang_tables.h`） 自包含（只含 Win32 和最小 SKSE/SMF ABI 声明）。
 
 ```bat
 build.bat
@@ -93,7 +93,7 @@ cl /nologo /O2 /std:c++20 /EHsc /MT /utf-8 /W3 /Fo"build\\" /Fe"SKSEMenuTitleTra
 ## 验证状态
 
 - 实机验证环境：Skyrim AE 1.6.1170、SKSE 2.2.8、SKSE Menu Framework（API 版本读数为 3.80，2026-12-07 版 DLL）。实机确认：正常加载、25/25 初始词条改名成功、磁盘收集扫描 384 个插件 DLL 提取出 37 个未译菜单名。
-- 当前发布版本 v2.1.0 在沙盒与单元测试中通过（模拟 SMF 桩 多项用例（含自动建词典、自动回填、v2.0 真 DLL 导出全链路仿真与并发写盘压测等 36 项端到端断言）：幂等、晚注册、重名、键名错误不误判完成、注册监听失败处理、GBK/UTF-8 ini 解析等）。
+- 当前发布版本 v2.2.0 在沙盒与单元测试中通过（模拟 SMF 桩 多项用例（含自动建词典、自动回填、v2.0 真 DLL 导出全链路仿真与并发写盘压测等 36 项端到端断言）：幂等、晚注册、重名、键名错误不误判完成、注册监听失败处理、GBK/UTF-8 ini 解析等）。
 
 ## License
 
