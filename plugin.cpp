@@ -23,7 +23,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersionText = "2.0.1";
+constexpr const char* kPluginVersionText = "2.0.2";
 constexpr const wchar_t* kLogFileName = L"SKSEMenuTitleTranslate.log";
 constexpr const wchar_t* kDictFileName = L"SKSEMenuTitleTranslate.json";
 constexpr const wchar_t* kLegacyDictFileName = L"SMFTitleTranslate.json";  // 兼容 v1.6 及更早版本的词典名
@@ -927,29 +927,34 @@ void TryTruncateLog(const std::wstring& dir) {
     if (_wfopen_s(&f, p.c_str(), L"wb") == 0 && f) fclose(f);
 }
 
-void TryAddCandidate(const char* s, size_t len, std::set<std::string>& found, const std::set<std::string>& known) {
+void TryAddCandidate(const char* s, size_t len, std::set<std::string>& found,
+                     const std::set<std::string>& known, std::set<std::string>& unverified) {
     while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t')) --len;
     while (len > 0 && (s[0] == ' ' || s[0] == '\t')) { ++s; --len; }
     if (len < 3 || len > 80) return;
     if (std::memchr(s, '/', len) != nullptr) return;  // 只收集顶层标题候选，不猜嵌套路径
+    if (std::memchr(s, '\\', len) != nullptr) return;  // 含反斜杠的基本都是路径串，不是分区名
     std::string cand(s, len);
     if (known.count(cand) || found.count(cand)) return;
     std::uint32_t flags = 0;
     if (g_smf.GetSectionFlags(cand.c_str(), &flags)) found.insert(std::move(cand));
+    else unverified.insert(std::move(cand));  // 整串验证失败：保留供变体扩展（运行时拼接的分区名）
 }
 
-void ScanBuffer(const unsigned char* p, size_t n, std::set<std::string>& found, const std::set<std::string>& known) {
+void ScanBuffer(const unsigned char* p, size_t n, std::set<std::string>& found,
+                const std::set<std::string>& known, std::set<std::string>& unverified) {
     size_t i = 0;
     while (i < n) {
         if (p[i] < 0x20 || p[i] > 0x7E) { ++i; continue; }
         const size_t start = i;
         while (i < n && p[i] >= 0x20 && p[i] <= 0x7E) ++i;
         const size_t len = i - start;
-        if (len >= 3 && len <= 80) TryAddCandidate(reinterpret_cast<const char*>(p + start), len, found, known);
+        if (len >= 3 && len <= 80) TryAddCandidate(reinterpret_cast<const char*>(p + start), len, found, known, unverified);
     }
 }
 
-void CollectFromImage(const std::vector<unsigned char>& b, std::set<std::string>& found, const std::set<std::string>& known) {
+void CollectFromImage(const std::vector<unsigned char>& b, std::set<std::string>& found,
+                      const std::set<std::string>& known, std::set<std::string>& unverified) {
     std::uint32_t peOff = 0;
     if (!ReadU32(b, 0x3C, peOff)) return;
     std::uint32_t sig = 0;
@@ -970,8 +975,45 @@ void CollectFromImage(const std::vector<unsigned char>& b, std::set<std::string>
         if (!(chars & IMAGE_SCN_CNT_INITIALIZED_DATA)) continue;
         const size_t sz = std::min<size_t>(vsz, rsz);
         if (sz == 0 || rptr > b.size() || sz > b.size() - rptr) continue;
-        ScanBuffer(b.data() + rptr, sz, found, known);
+        ScanBuffer(b.data() + rptr, sz, found, known, unverified);
     }
+}
+
+std::string LowerAscii(std::string s) {
+    for (char& c : s) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
+    return s;
+}
+
+// 运行时拼接分区名的常见形态变体（全部仍需 GetSectionFlags 验证通过才会收录）
+// 例："@X"→"X"；"X.esp"→"X"；"X 1.2.3: log"→"X"（版本号前）；"X: log"→"X"（冒号前）
+std::vector<std::string> MakeNameVariants(const std::string& s) {
+    std::vector<std::string> out;
+    auto tryAdd = [&](const std::string& raw) {
+        std::string v = Trim(raw);
+        if (v.size() < 3 || v.size() > 80 || v == s) return;
+        if (v.find('/') != std::string::npos) return;
+        if (std::find(out.begin(), out.end(), v) == out.end()) out.push_back(v);
+    };
+    if (!s.empty() && s[0] == '@') tryAdd(s.substr(1));
+    const std::string lower = LowerAscii(s);
+    static const char* kSuffixes[] = { ".esp", ".esm", ".dll", ".ini", ".txt", ".log" };
+    for (const char* suf : kSuffixes) {
+        const size_t n = std::strlen(suf);
+        if (lower.size() > n && lower.compare(lower.size() - n, n, suf) == 0) tryAdd(s.substr(0, s.size() - n));
+    }
+    // 版本号截断：找 " 空格+数字.数字" 模式，截到该空格前
+    for (size_t i = 1; i + 3 < s.size(); ++i) {
+        if (s[i] == ' ' && std::isdigit(static_cast<unsigned char>(s[i + 1]))) {
+            size_t j = i + 1;
+            bool hasDot = false;
+            while (j < s.size() && std::isdigit(static_cast<unsigned char>(s[j]))) ++j;
+            if (j < s.size() && s[j] == '.') { hasDot = true; }
+            if (hasDot) { tryAdd(s.substr(0, i)); break; }
+        }
+    }
+    const size_t colon = s.find(": ");
+    if (colon != std::string::npos && colon >= 3) tryAdd(s.substr(0, colon));
+    return out;
 }
 
 DWORD WINAPI CollectorThread(LPVOID) {
@@ -992,6 +1034,7 @@ DWORD WINAPI CollectorThread(LPVOID) {
             for (const auto& [k, v] : g_entries) known.insert(k);
         }
         std::set<std::string> found;
+        std::set<std::string> unverified;  // 整串验证失败的候选（运行时拼接的分区名藏在这里）
 
         const std::wstring exeDir = DirOfModule(nullptr);
         const std::wstring baseDir = exeDir + L"\\Data\\SKSE\\Plugins";
@@ -1009,11 +1052,23 @@ DWORD WINAPI CollectorThread(LPVOID) {
                 _wcsicmp(fd.cFileName, L"SMFTitleTranslate.dll") == 0) continue;
             std::vector<unsigned char> bytes;
             if (ReadWholeFile(baseDir + L"\\" + fd.cFileName, bytes)) {
-                CollectFromImage(bytes, found, known);
+                CollectFromImage(bytes, found, known, unverified);
                 ++files;
             }
         } while (FindNextFileW(hf, &fd));
         FindClose(hf);
+
+        // 变体扩展：对整串验证失败的候选生成派生形式（剥 @ 前缀 / .esp 等后缀 / 版本号与冒号截断），
+        // 每个变体仍必须通过 GetSectionFlags 真实验证，错误变体会被 SMF 天然拒绝。
+        {
+            std::uint32_t vf = 0;
+            for (const auto& cand : unverified) {
+                for (const auto& v : MakeNameVariants(cand)) {
+                    if (found.count(v) || known.count(v)) continue;
+                    if (g_smf.GetSectionFlags(v.c_str(), &vf)) { found.insert(v); break; }
+                }
+            }
+        }
 
         std::lock_guard<std::mutex> fileLock(g_fileMu);  // 与 UI 保存共用同一把文件锁，杜绝读-改-写交叉覆盖
         std::wstring dictPath;
@@ -1126,11 +1181,6 @@ void FlushUpdatesToDisk(const std::map<std::string, std::string>& toSave) {
             for (const auto& kv : curVals) g_entries.emplace_back(kv.first, kv.second);
         }
     }
-}
-
-std::string LowerAscii(std::string s) {
-    for (char& c : s) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
-    return s;
 }
 
 void __stdcall RenderTranslatorPage() {
@@ -1319,7 +1369,7 @@ void OnSkseMessage(SKSEMessagingInterface::Message* msg) {
 // 本插件不使用任何游戏结构 / 硬编码地址，声明为版本无关（仅签名级、无结构依赖）。
 extern "C" __declspec(dllexport) SKSEPluginVersionData SKSEPlugin_Version = {
     SKSEPluginVersionData::kVersion,
-    0x00020001,
+    0x00020002,
     "SKSEMenuTitleTranslate",
     "QINHEQWE",
     "",

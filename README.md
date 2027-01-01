@@ -8,7 +8,8 @@
 
 - **外置词典**：`SKSE/Plugins/SKSEMenuTitleTranslate.json`（即游戏内 `Data/SKSE/Plugins/`） 维护 `"原英文标题": "译文"`，支持任何目标语言（只要 SMF 字体含对应字形）。
 - **幂等自动补改**：每次打开菜单（SMF `kOpenMenu`）核对分区真实状态——支持 mod 晚注册、已改标题又以英文名重新出现时自动补改、重名自动跳过并记录。
-- **自动收集未译标题**：首次打开菜单时后台线程从磁盘读取 `Data\SKSE\Plugins\*.dll` 数据段字符串，并用 SMF `GetSectionFlags` 验证是否为已注册分区，直接以 `"标题": ""` 形式追加进主词典 `SKSEMenuTitleTranslate.json`（不覆盖已填写的译文；若词典正被编辑导致解析失败，不覆盖原文件，改为输出兜底清单 `SKSEMenuTitleTranslate_missing.json`）。不读取进程内存。
+- **自动收集未译标题（含变体识别）**：分区名是运行时拼接的 mod（DLL 数据段只有 `@标题`、`标题.esp`、`标题 1.2.3: 日志` 等拼接形态）也会通过变体扩展 + SMF 真实验证被自动收录。
+- （原）**自动收集未译标题**：首次打开菜单时后台线程从磁盘读取 `Data\SKSE\Plugins\*.dll` 数据段字符串，并用 SMF `GetSectionFlags` 验证是否为已注册分区，直接以 `"标题": ""` 形式追加进主词典 `SKSEMenuTitleTranslate.json`（不覆盖已填写的译文；若词典正被编辑导致解析失败，不覆盖原文件，改为输出兜底清单 `SKSEMenuTitleTranslate_missing.json`）。不读取进程内存。
 - **直接写到 mod 真实目录**：日志和缺失模板默认直接写入本 mod 的真实文件夹，绕过 MO2 Overwrite 重定向。
 - **异常与版本兼容**：全入口 `try/catch(...)` 兜底（异常只写日志不外抛）；声明为签名级版本无关 + `NoStructUse`（SE / AE 通用，不绑定具体游戏版本）。每次启动日志重写，问题各只记一次不刷屏。
 
@@ -91,7 +92,7 @@ cl /nologo /O2 /std:c++20 /EHsc /MT /utf-8 /W3 /Fo"build\\" /Fe"SKSEMenuTitleTra
 ## 验证状态
 
 - 实机验证环境：Skyrim AE 1.6.1170、SKSE 2.2.8、SKSE Menu Framework（API 版本读数为 3.80，2026-12-07 版 DLL）。实机确认：正常加载、25/25 初始词条改名成功、磁盘收集扫描 384 个插件 DLL 提取出 37 个未译菜单名。
-- 当前发布版本 v2.0.1 在沙盒与单元测试中通过（模拟 SMF 桩 多项用例（含自动建词典、自动回填、v2.0 真 DLL 导出全链路仿真与并发写盘压测等 36 项端到端断言）：幂等、晚注册、重名、键名错误不误判完成、注册监听失败处理、GBK/UTF-8 ini 解析等）。
+- 当前发布版本 v2.0.2 在沙盒与单元测试中通过（模拟 SMF 桩 多项用例（含自动建词典、自动回填、v2.0 真 DLL 导出全链路仿真与并发写盘压测等 36 项端到端断言）：幂等、晚注册、重名、键名错误不误判完成、注册监听失败处理、GBK/UTF-8 ini 解析等）。
 
 ## License
 
