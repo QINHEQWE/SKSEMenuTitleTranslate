@@ -1,0 +1,5 @@
+[Output]
+; Optional: override the directory where SMFTitleTranslate.log and SMFTitleTranslate_missing.json are written.
+; Provide a REAL absolute path (outside MO2's virtual Data tree so writes bypass Overwrite).
+; Leave empty, omit this key, or do not install an .ini to use automatic detection.
+OutputDir=D:\Games\Skyrim Special Edition\Data\SKSE\Plugins
