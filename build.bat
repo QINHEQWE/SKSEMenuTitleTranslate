@@ -1,5 +1,5 @@
 @echo off
-rem Build SMFTitleTranslate.dll (MSVC x64, C++20, static CRT, no external dependencies)
+rem Build SKSEMenuTitleTranslate.dll (MSVC x64, C++20, static CRT, no external dependencies)
 setlocal
 set ROOT=%~dp0
 
@@ -18,7 +18,7 @@ if not exist "%VCVARS%" (
 call "%VCVARS%" >nul
 
 if not exist "%ROOT%build" mkdir "%ROOT%build"
-cl /nologo /O2 /std:c++20 /EHsc /MT /utf-8 /W3 /Fo"%ROOT%build\\" /Fe"%ROOT%SMFTitleTranslate.dll" /LD "%ROOT%plugin.cpp" /link /DLL /NOLOGO
+cl /nologo /O2 /std:c++20 /EHsc /MT /utf-8 /W3 /Fo"%ROOT%build\\" /Fe"%ROOT%SKSEMenuTitleTranslate.dll" /LD "%ROOT%plugin.cpp" /link /DLL /NOLOGO
 if errorlevel 1 exit /b 1
-del /q "%ROOT%SMFTitleTranslate.lib" "%ROOT%SMFTitleTranslate.exp" 2>nul
-echo [ok] %ROOT%SMFTitleTranslate.dll
+del /q "%ROOT%SKSEMenuTitleTranslate.lib" "%ROOT%SKSEMenuTitleTranslate.exp" 2>nul
+echo [ok] %ROOT%SKSEMenuTitleTranslate.dll

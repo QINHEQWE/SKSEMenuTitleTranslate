@@ -1,14 +1,14 @@
-# SMFTitleTranslate (SKSEMenuTitleTranslate)
+# SKSEMenuTitleTranslate
 
-外部词典方式翻译 **SKSE Menu Framework (SMF)** 主列表分区标题的 SKSE 插件。不修改任何原 mod 的 DLL，通过 SMF 3.x 官方导出 `RenameSection` 在运行时改菜单树显示名；零第三方前置依赖（不需要 Address Library / Engine Fixes / CommonLibSSE）。
+外部词典方式翻译 **SKSE Menu Framework (SMF)**（v1.7 起插件及文件名统一为 `SKSEMenuTitleTranslate`；兼容读取旧版 `SMFTitleTranslate.json` 词典） 主列表分区标题的 SKSE 插件。不修改任何原 mod 的 DLL，通过 SMF 3.x 官方导出 `RenameSection` 在运行时改菜单树显示名；零第三方前置依赖（不需要 Address Library / Engine Fixes / CommonLibSSE）。
 
 > A lightweight SKSE plugin that translates **SKSE Menu Framework** section titles from an external JSON dictionary via SMF's official `RenameSection` export. No original mod files are modified and no Address Library is required. See [English summary](#english-summary) below.
 
 ## 功能
 
-- **外置词典**：`Data\SKSE\Plugins\SMFTitleTranslate.json` 维护 `"原英文标题": "译文"`，支持任何目标语言（只要 SMF 字体含对应字形）。
+- **外置词典**：`Data\SKSE\Plugins\SKSEMenuTitleTranslate.json` 维护 `"原英文标题": "译文"`，支持任何目标语言（只要 SMF 字体含对应字形）。
 - **幂等自动补改**：每次打开菜单（SMF `kOpenMenu`）核对分区真实状态——支持 mod 晚注册、已改标题又以英文名重新出现时自动补改、重名自动跳过并记录。
-- **自动收集未译标题**：首次打开菜单时后台线程从磁盘读取 `Data\SKSE\Plugins\*.dll` 数据段字符串，并用 SMF `GetSectionFlags` 验证是否为已注册分区，输出可直接补译的 JSON 模板 `SMFTitleTranslate_missing.json`。不读取进程内存。
+- **自动收集未译标题**：首次打开菜单时后台线程从磁盘读取 `Data\SKSE\Plugins\*.dll` 数据段字符串，并用 SMF `GetSectionFlags` 验证是否为已注册分区，输出可直接补译的 JSON 模板 `SKSEMenuTitleTranslate_missing.json`。不读取进程内存。
 - **直接写到 mod 真实目录**：日志和缺失模板默认直接写入本 mod 的真实文件夹，绕过 MO2 Overwrite 重定向。
 - **异常与版本兼容**：全入口 `try/catch(...)` 兜底（异常只写日志不外抛）；声明为签名级版本无关 + `NoStructUse`（SE / AE 通用，不绑定具体游戏版本）。每次启动日志重写，问题各只记一次不刷屏。
 
@@ -20,14 +20,14 @@
 
 ## 安装（MO2 / Vortex）
 
-1. 到 [Releases](https://github.com/QINHEQWE/SKSEMenuTitleTranslate/releases) 下载 `SMFTitleTranslate_v1.6.zip`，用 MO2 直接安装并启用（放在 SMF 之上/之下均可，本插件不覆盖其文件）。
+1. 到 [Releases](https://github.com/QINHEQWE/SKSEMenuTitleTranslate/releases) 下载 `SKSEMenuTitleTranslate_v1.6.zip`，用 MO2 直接安装并启用（放在 SMF 之上/之下均可，本插件不覆盖其文件）。
 2. 进游戏按 F7（或你配置的按键）打开菜单，即会应用词典。
 
 卸载：MO2 里取消勾选本 mod 即可，不残留任何原 mod 文件改动。
 
 ## 词典与补译流程
 
-词典位置：`Data\SKSE\Plugins\SMFTitleTranslate.json`（UTF-8，支持 BOM；扁平 JSON 对象）。
+词典位置：`Data\SKSE\Plugins\SKSEMenuTitleTranslate.json`（UTF-8，支持 BOM；扁平 JSON 对象）。
 
 ```json
 {
@@ -44,14 +44,14 @@
 
 补译新 mod 的标题：
 1. 首次打开菜单后等 1–2 秒，后台扫描完成。
-2. 打开同目录下的 `SMFTitleTranslate_missing.json`（键=待译原文，值=`""`）。
-3. 把需要的条目填上中文值，合并进 `SMFTitleTranslate.json` 并重启游戏。
-   - `SMFTitleTranslate_missing.json` 每次进游戏都会重写，请勿只改它而不合并进词典。
+2. 打开同目录下的 `SKSEMenuTitleTranslate_missing.json`（键=待译原文，值=`""`）。
+3. 把需要的条目填上中文值，合并进 `SKSEMenuTitleTranslate.json` 并重启游戏。
+   - `SKSEMenuTitleTranslate_missing.json` 每次进游戏都会重写，请勿只改它而不合并进词典。
 
 ### 输出文件位置与可选 ini 覆盖
 
 默认输出目录解析顺序：
-1. 同目录 `SMFTitleTranslate.ini`（参考仓库内 `SMFTitleTranslate.ini.example`）中 `[Output]` 下的 `OutputDir=<真实绝对路径>`（非空且目录存在才生效）。
+1. 同目录 `SKSEMenuTitleTranslate.ini`（参考仓库内 `SKSEMenuTitleTranslate.ini.example`）中 `[Output]` 下的 `OutputDir=<真实绝对路径>`（非空且目录存在才生效）。
 2. 自动探测：对经 VFS 打开的本插件文件用 `GetFinalPathNameByHandleW` 取磁盘真实目录（MO2 下即本 mod 真实目录）。
 3. 两者都失败时回退到插件虚拟目录（MO2 下会落到 Overwrite，并在日志第二行标明）。
 
@@ -59,7 +59,7 @@
 
 ## 日志说明
 
-日志为同目录 `SMFTitleTranslate.log`：
+日志为同目录 `SKSEMenuTitleTranslate.log`：
 - `[ok] A -> B`：已提交改名；带 `(重新应用)` 表示补改重复出现的原名
 - `[miss] 未找到分区…`：原文当前不在菜单中（每次开菜单会重试，同一条只记一次日志）
 - `[miss] 未找到原文，且目标译名已存在…`：原文不存在但目标中文名已被占用（可能是键名写错或撞译名）
@@ -84,15 +84,15 @@ build.bat
 或直接执行（VS 2022 开发者命令提示符）：
 
 ```
-cl /nologo /O2 /std:c++20 /EHsc /MT /utf-8 /W3 /Fo"build\\" /Fe"SMFTitleTranslate.dll" /LD plugin.cpp /link /DLL /NOLOGO
+cl /nologo /O2 /std:c++20 /EHsc /MT /utf-8 /W3 /Fo"build\\" /Fe"SKSEMenuTitleTranslate.dll" /LD plugin.cpp /link /DLL /NOLOGO
 ```
 
-编译产物放到 `<MO2 mod>\SKSE\Plugins\SMFTitleTranslate.dll`，旁边放 `SMFTitleTranslate.json`。
+编译产物放到 `<MO2 mod>\SKSE\Plugins\SKSEMenuTitleTranslate.dll`，旁边放 `SKSEMenuTitleTranslate.json`。
 
 ## 验证状态
 
 - 实机验证环境：Skyrim AE 1.6.1170、SKSE 2.2.8、SKSE Menu Framework（API 版本读数为 3.80，2026-12-07 版 DLL）。实机确认：正常加载、25/25 初始词条改名成功、磁盘收集扫描 384 个插件 DLL 提取出 37 个未译菜单名。
-- 当前发布版本 v1.6 在沙盒与单元测试中通过（模拟 SMF 桩 18 项用例：幂等、晚注册、重名、键名错误不误判完成、注册监听失败处理、GBK/UTF-8 ini 解析等）。
+- 当前发布版本 v1.7 在沙盒与单元测试中通过（模拟 SMF 桩 22 项用例：幂等、晚注册、重名、键名错误不误判完成、注册监听失败处理、GBK/UTF-8 ini 解析等）。
 
 ## License
 
@@ -104,10 +104,10 @@ MIT（见 `LICENSE`）。代码编写有 AI 辅助。
 
 ## English summary
 
-**What it does**: Renames sections in the SKSE Menu Framework control panel from an external JSON dictionary (`Data/SKSE/Plugins/SMFTitleTranslate.json`, `"Original Title": "Translated Title"`), using SMF's official `RenameSection` export. It never modifies any original mod DLL.
+**What it does**: Renames sections in the SKSE Menu Framework control panel from an external JSON dictionary (`Data/SKSE/Plugins/SKSEMenuTitleTranslate.json`, `"Original Title": "Translated Title"`), using SMF's official `RenameSection` export. It never modifies any original mod DLL.
 
-**Install**: Download `SMFTitleTranslate_v1.6.zip` from Releases and install with MO2. Requires SKSE64 and SKSE Menu Framework 3.x. For non-Latin target languages enable the matching font glyph range in SMF settings.
+**Install**: Download `SKSEMenuTitleTranslate_v1.6.zip` from Releases and install with MO2. Requires SKSE64 and SKSE Menu Framework 3.x. For non-Latin target languages enable the matching font glyph range in SMF settings.
 
-**Usage**: Edit the JSON dictionary and restart the game (empty value or deleting an entry keeps English). After opening the menu once, check `SMFTitleTranslate_missing.json` next to the log for untranslated section names and merge them into the dictionary. Logs (`SMFTitleTranslate.log`) are written directly into the mod's real folder under MO2 (or override with `OutputDir=` in `SMFTitleTranslate.ini`).
+**Usage**: Edit the JSON dictionary and restart the game (empty value or deleting an entry keeps English). After opening the menu once, check `SKSEMenuTitleTranslate_missing.json` next to the log for untranslated section names and merge them into the dictionary. Logs (`SKSEMenuTitleTranslate.log`) are written directly into the mod's real folder under MO2 (or override with `OutputDir=` in `SKSEMenuTitleTranslate.ini`).
 
 **Limitations**: Translates top-level section titles only (not widget labels inside mod pages). Uninstalling may leave custom category/order entries in SMF's menu config keyed by the translated names.

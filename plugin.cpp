@@ -1,4 +1,4 @@
-// SMFTitleTranslate - 在外部把 SKSE Menu Framework 的分区标题翻译成其他语言。
+// SKSEMenuTitleTranslate - 在外部把 SKSE Menu Framework 的分区标题翻译成其他语言。
 // 原理：读取 JSON 词典，通过 SMF 3.x 官方导出 RenameSection 改名，不改任何原 DLL。
 // 构建：见同目录 build.bat（MSVC x64，无第三方依赖）。
 
@@ -22,7 +22,12 @@
 
 namespace {
 
-constexpr const char* kPluginVersionText = "1.6";
+constexpr const char* kPluginVersionText = "1.7";
+constexpr const wchar_t* kLogFileName = L"SKSEMenuTitleTranslate.log";
+constexpr const wchar_t* kDictFileName = L"SKSEMenuTitleTranslate.json";
+constexpr const wchar_t* kLegacyDictFileName = L"SMFTitleTranslate.json";  // 兼容 v1.6 及更早版本的词典名
+constexpr const wchar_t* kMissingFileName = L"SKSEMenuTitleTranslate_missing.json";
+constexpr const wchar_t* kIniFileName = L"SKSEMenuTitleTranslate.ini";
 
 // ---------------------------------------------------------------- SKSE ABI
 using UInt32 = std::uint32_t;
@@ -130,11 +135,11 @@ void Log(const char* fmt, ...) {
     va_end(args);
     if (n <= 0) return;
     if (n > static_cast<int>(sizeof(buf)) - 1) n = static_cast<int>(sizeof(buf)) - 1;
-    std::wstring path = g_outDir + L"\\SMFTitleTranslate.log";
+    std::wstring path = g_outDir + L"\\" + kLogFileName;
     FILE* f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"ab") != 0 || !f) {
         if (g_outDir == g_dir) return;
-        path = g_dir + L"\\SMFTitleTranslate.log";
+        path = g_dir + L"\\" + kLogFileName;
         if (_wfopen_s(&f, path.c_str(), L"ab") != 0 || !f) return;
     }
     fwrite(buf, 1, static_cast<size_t>(n), f);
@@ -299,11 +304,16 @@ bool ParseDict(const std::string& src, std::vector<std::pair<std::string, std::s
 }
 
 bool LoadDictionary() {
-    std::wstring path = g_dir + L"\\SMFTitleTranslate.json";
+    std::wstring path = g_dir + L"\\" + kDictFileName;
     FILE* f = nullptr;
+    bool legacy = false;
     if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) {
-        Log("[warn] 找不到词典 SMFTitleTranslate.json，本次不翻译");
-        return false;
+        path = g_dir + L"\\" + kLegacyDictFileName;
+        if (_wfopen_s(&f, path.c_str(), L"rb") != 0 || !f) {
+            Log("[warn] 找不到词典 SKSEMenuTitleTranslate.json（也未找到旧名 SMFTitleTranslate.json），本次不翻译");
+            return false;
+        }
+        legacy = true;
     }
     std::string src;
     char buf[4096];
@@ -331,6 +341,7 @@ bool LoadDictionary() {
         g_entries = std::move(entries);
         g_dictLoaded = true;
     }
+    if (legacy) Log("[info] 正在使用旧文件名 SMFTitleTranslate.json（建议改名为 SKSEMenuTitleTranslate.json）");
     Log("[info] 词典已载入，共 %zu 条", count);
     return true;
 }
@@ -474,7 +485,7 @@ std::wstring RealDirOfFile(const std::wstring& file) {
     return p.substr(0, pos);
 }
 
-// 可选配置 SMFTitleTranslate.ini：[Output] OutputDir=<真实绝对目录>，优先级高于自动解析。
+// 可选配置 SKSEMenuTitleTranslate.ini：[Output] OutputDir=<真实绝对目录>，优先级高于自动解析。
 std::wstring ReadIniOutputDir(const std::wstring& iniPath) {
     std::vector<unsigned char> bytes;
     if (!ReadWholeFile(iniPath, bytes)) return {};
@@ -512,18 +523,18 @@ std::wstring ReadIniOutputDir(const std::wstring& iniPath) {
 }
 
 // 解析实际输出目录：
-//  1) SMFTitleTranslate.ini 的 OutputDir（若存在且有效）；
+//  1) SKSEMenuTitleTranslate.ini 的 OutputDir（若存在且有效）；
 //  2) 自动：对词典/ini/自身 DLL 经 VFS 打开，取句柄真实路径所在目录 —— MO2 下即为 mod 的真实文件夹，直接写它可绕过 Overwrite；
 //  3) 都失败：退回插件虚拟目录（老行为，落在 Overwrite）。
 std::wstring ResolveOutputDir(const std::wstring& dllDir) {
-    const std::wstring ini = dllDir + L"\\SMFTitleTranslate.ini";
+    const std::wstring ini = dllDir + L"\\" + kIniFileName;
     if (GetFileAttributesW(ini.c_str()) != INVALID_FILE_ATTRIBUTES) {
         const std::wstring v = ReadIniOutputDir(ini);
         if (!v.empty() && DirExists(v)) return v;
     }
-    const wchar_t* names[] = {L"\\SMFTitleTranslate.json", L"\\SMFTitleTranslate.ini", L"\\SMFTitleTranslate.dll"};
+    const wchar_t* names[] = {kDictFileName, kLegacyDictFileName, kIniFileName, L"SKSEMenuTitleTranslate.dll"};
     for (const wchar_t* name : names) {
-        const std::wstring f = dllDir + name;
+        const std::wstring f = dllDir + L"\\" + name;
         if (GetFileAttributesW(f.c_str()) == INVALID_FILE_ATTRIBUTES) continue;
         const std::wstring d = RealDirOfFile(f);
         if (!d.empty() && DirExists(d)) return d;
@@ -533,7 +544,7 @@ std::wstring ResolveOutputDir(const std::wstring& dllDir) {
 
 void TryTruncateLog(const std::wstring& dir) {
     if (dir.empty()) return;
-    std::wstring p = dir + L"\\SMFTitleTranslate.log";
+    std::wstring p = dir + L"\\" + kLogFileName;
     FILE* f = nullptr;
     if (_wfopen_s(&f, p.c_str(), L"wb") == 0 && f) fclose(f);
 }
@@ -606,7 +617,8 @@ DWORD WINAPI CollectorThread(LPVOID) {
         size_t files = 0;
         do {
             if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-            if (_wcsicmp(fd.cFileName, L"SMFTitleTranslate.dll") == 0) continue;
+            if (_wcsicmp(fd.cFileName, L"SKSEMenuTitleTranslate.dll") == 0 ||
+                _wcsicmp(fd.cFileName, L"SMFTitleTranslate.dll") == 0) continue;
             std::vector<unsigned char> bytes;
             if (ReadWholeFile(baseDir + L"\\" + fd.cFileName, bytes)) {
                 CollectFromImage(bytes, found, known);
@@ -629,11 +641,11 @@ DWORD WINAPI CollectorThread(LPVOID) {
             out += (++idx < missing.size()) ? "\": \"\",\r\n" : "\": \"\"\r\n";
         }
         out += "}\r\n";
-        std::wstring outPath = g_outDir + L"\\SMFTitleTranslate_missing.json";
+        std::wstring outPath = g_outDir + L"\\" + kMissingFileName;
         FILE* f = nullptr;
         if (_wfopen_s(&f, outPath.c_str(), L"wb") != 0 || !f) {
             if (g_outDir != g_dir) {
-                outPath = g_dir + L"\\SMFTitleTranslate_missing.json";
+                outPath = g_dir + L"\\" + kMissingFileName;
                 _wfopen_s(&f, outPath.c_str(), L"wb");
             }
         }
@@ -641,7 +653,7 @@ DWORD WINAPI CollectorThread(LPVOID) {
             fwrite(out.data(), 1, out.size(), f);
             fclose(f);
         }
-        Log("[info] 扫描了 %zu 个插件文件，发现 %zu 个未翻译的菜单名，模板已写入 SMFTitleTranslate_missing.json", files, missing.size());
+        Log("[info] 扫描了 %zu 个插件文件，发现 %zu 个未翻译的菜单名，模板已写入 SKSEMenuTitleTranslate_missing.json", files, missing.size());
     } catch (...) {
         Log("[error] 缺失标题收集线程异常，已终止");
     }
@@ -695,9 +707,9 @@ void OnSkseMessage(SKSEMessagingInterface::Message* msg) {
 // 本插件不使用任何游戏结构 / 硬编码地址，声明为版本无关（仅签名级、无结构依赖）。
 extern "C" __declspec(dllexport) SKSEPluginVersionData SKSEPlugin_Version = {
     SKSEPluginVersionData::kVersion,
-    0x00010600,
-    "SMFTitleTranslate",
-    "WorkBuddy",
+    0x00010700,
+    "SKSEMenuTitleTranslate",
+    "QINHEQWE",
     "",
     SKSEPluginVersionData::kVersionIndependentEx_NoStructUse,
     SKSEPluginVersionData::kVersionIndependent_Signatures,
@@ -711,7 +723,7 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSEInterface* skse)
         g_dir = GetOwnDir();
         g_outDir = ResolveOutputDir(g_dir);
         TryTruncateLog(g_outDir);  // 只清理实际使用的输出目录，不再往 Overwrite 写空文件
-        Log("[info] SMFTitleTranslate %s loaded", kPluginVersionText);
+        Log("[info] SKSEMenuTitleTranslate %s loaded", kPluginVersionText);
         Log("[info] 输出目录：%s", g_outDir == g_dir ? "插件目录（虚拟，MO2 下即 Overwrite）" : "插件所在真实目录");
         auto* messaging = static_cast<SKSEMessagingInterface*>(skse->QueryInterface(kInterface_Messaging));
         if (!messaging) { Log("[error] 无法取得 SKSE Messaging 接口"); return false; }
