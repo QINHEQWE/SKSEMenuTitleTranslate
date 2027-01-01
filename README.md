@@ -91,7 +91,7 @@ cl /nologo /O2 /std:c++20 /EHsc /MT /utf-8 /W3 /Fo"build\\" /Fe"SKSEMenuTitleTra
 ## 验证状态
 
 - 实机验证环境：Skyrim AE 1.6.1170、SKSE 2.2.8、SKSE Menu Framework（API 版本读数为 3.80，2026-12-07 版 DLL）。实机确认：正常加载、25/25 初始词条改名成功、磁盘收集扫描 384 个插件 DLL 提取出 37 个未译菜单名。
-- 当前发布版本 v1.8 在沙盒与单元测试中通过（模拟 SMF 桩 多项用例（含 v1.8 自动建词典、自动回填、损坏不覆盖等 10 项专项用例）：幂等、晚注册、重名、键名错误不误判完成、注册监听失败处理、GBK/UTF-8 ini 解析等）。
+- 当前发布版本 v2.0 在沙盒与单元测试中通过（模拟 SMF 桩 多项用例（含自动建词典、自动回填、v2.0 真 DLL 导出全链路仿真与并发写盘压测等 36 项端到端断言）：幂等、晚注册、重名、键名错误不误判完成、注册监听失败处理、GBK/UTF-8 ini 解析等）。
 
 ## License
 
@@ -106,6 +106,8 @@ MIT（见 `LICENSE`）。代码编写有 AI 辅助。
 **What it does**: Renames sections in the SKSE Menu Framework control panel from an external JSON dictionary (`SKSE/Plugins/SKSEMenuTitleTranslate.json`, `"Original Title": "Translated Title"`), using SMF's official `RenameSection` export. It never modifies any original mod DLL.
 
 **Install**: Download `SKSEMenuTitleTranslate_v1.6.zip` from Releases and install with MO2. Requires SKSE64 and SKSE Menu Framework 3.x. For non-Latin target languages enable the matching font glyph range in SMF settings.
+
+**In-game editor (v2.0+)**: A page named `菜单标题翻译` (Menu Title Translation) is automatically added to the SMF menu. Edit titles and press Enter (or click outside the input box), or click Apply — titles rename immediately and save to the JSON dictionary without restarting the game. Also includes Scan for new titles, Reset all to English, Reload dictionary from file, and Filter search. Editing the JSON file directly still works (restart to apply).
 
 **Usage**: No manual setup needed. On first launch the plugin creates `SKSEMenuTitleTranslate.json` (`{}`) in the mod's `SKSE/Plugins/` folder automatically; after opening the menu once, untranslated section titles are appended into that same file as `"Title": ""` entries. Fill in the values (or ask an AI to translate the file) and restart the game. Empty values or deleted entries keep English. Logs (`SKSEMenuTitleTranslate.log`) are written to the mod's real folder under MO2 (override with `OutputDir=` in `SKSEMenuTitleTranslate.ini`).
 
