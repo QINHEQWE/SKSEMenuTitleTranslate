@@ -23,7 +23,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersionText = "2.0.3";
+constexpr const char* kPluginVersionText = "2.1.0";
 constexpr const wchar_t* kLogFileName = L"SKSEMenuTitleTranslate.log";
 constexpr const wchar_t* kDictFileName = L"SKSEMenuTitleTranslate.json";
 constexpr const wchar_t* kLegacyDictFileName = L"SMFTitleTranslate.json";  // 兼容 v1.6 及更早版本的词典名
@@ -125,10 +125,23 @@ struct SmfApi {
     void (*SetNextItemWidth)(float itemWidth) = nullptr;
     bool (*IsItemDeactivatedAfterEdit)() = nullptr;
 
+    // v2.1 界面美化（颜色用 _U32 版本：参数为 4 字节整数，避开 16 字节 ImVec4 按值传参的 ABI 细节）
+    void (*PushStyleColorU32)(int idx, std::uint32_t col) = nullptr;
+    void (*PopStyleColor)(int count) = nullptr;
+    void (*ProgressBar)(float fraction, ImVec2 size, const char* overlay) = nullptr;
+    void (*SeparatorText)(const char* label) = nullptr;
+    bool (*SmallButton)(const char* label) = nullptr;
+    bool (*BeginTabBar)(const char* strId, int flags) = nullptr;
+    bool (*BeginTabItem)(const char* label, bool* pOpen, int flags) = nullptr;
+    void (*EndTabItem)() = nullptr;
+    void (*EndTabBar)() = nullptr;
+
     bool Ready() const { return module && RenameSection && GetSectionFlags && RegisterEventPriority; }
     bool UiReady() const {
         return module && RenameSection && GetSectionFlags && AddSectionItem && TextUnformatted && Button &&
-               InputTextWithHint && SameLine && Separator && SetNextItemWidth && IsItemDeactivatedAfterEdit;
+               InputTextWithHint && SameLine && Separator && SetNextItemWidth && IsItemDeactivatedAfterEdit &&
+               PushStyleColorU32 && PopStyleColor && ProgressBar && SeparatorText && SmallButton &&
+               BeginTabBar && BeginTabItem && EndTabItem && EndTabBar;
     }
 };
 
@@ -993,6 +1006,30 @@ void CollectFromImage(const std::vector<unsigned char>& b, std::set<std::string>
     }
 }
 
+// ImU32 颜色编码（与 ImGui IM_COL32 一致：0xAABBGGRR）
+constexpr std::uint32_t Col32(int r, int g, int b, int a = 255) {
+    return (static_cast<std::uint32_t>(a) << 24) | (static_cast<std::uint32_t>(b) << 16) |
+           (static_cast<std::uint32_t>(g) << 8) | static_cast<std::uint32_t>(r);
+}
+constexpr int kImGuiColText = 0;  // ImGuiCol_Text = 0（已核对头文件枚举首项）
+
+constexpr std::uint32_t kColGreen = Col32(105, 220, 135);   // 已翻译 / 成功
+constexpr std::uint32_t kColAmber = Col32(255, 192, 75);    // 未翻译（琥珀）
+constexpr std::uint32_t kColBlue = Col32(105, 205, 255);    // 未提交输入（亮蓝）
+constexpr std::uint32_t kColRed = Col32(250, 115, 115);     // 错误
+constexpr std::uint32_t kColMuted = Col32(165, 175, 190);   // 次要文字/原文对照（柔和灰蓝）
+
+struct ScopedColor {
+    const SmfApi& api;
+    bool on = false;
+    ScopedColor(const SmfApi& a, std::uint32_t col) : api(a) {
+        if (api.PushStyleColorU32 && api.PopStyleColor) { api.PushStyleColorU32(kImGuiColText, col); on = true; }
+    }
+    ~ScopedColor() { if (on) api.PopStyleColor(1); }
+    ScopedColor(const ScopedColor&) = delete;
+    ScopedColor& operator=(const ScopedColor&) = delete;
+};
+
 std::string LowerAscii(std::string s) {
     for (char& c : s) if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     return s;
@@ -1204,20 +1241,52 @@ void __stdcall RenderTranslatorPage() {
         if (g_uiNeedSync.exchange(false)) { SyncUiRowsFromDisk(true); s_uiInitDone = true; }
         else if (!s_uiInitDone) { SyncUiRowsFromDisk(true); s_uiInitDone = true; }
 
-        smf.TextUnformatted("在此实时修改左侧菜单标题：输入后按回车，或点「应用修改」，当场生效并自动写入词典（无需重启游戏）。", nullptr);
-        smf.TextUnformatted("留空 = 恢复英文原名；译文不能含 / 或 \\。若提示未找到原文，表示对应 mod 未加载，译文会先存入词典。", nullptr);
-        smf.Separator();
+        size_t nTotal = g_uiRows.size();
+        size_t nDone = 0, nDirty = 0;
+        for (const auto& r : g_uiRows) {
+            if (!r.value.empty()) ++nDone;
+            if (r.IsDirty()) ++nDirty;
+        }
+        const size_t nTodo = (nTotal >= nDone) ? (nTotal - nDone) : 0;
 
-        size_t dirtyCount = 0;
-        for (const auto& r : g_uiRows) if (r.IsDirty()) ++dirtyCount;
+        // ---------------- 顶部仪表盘 ----------------
+        smf.SeparatorText("翻译概览");
+        {
+            std::string seg = "总计 " + std::to_string(nTotal) + "   ";
+            smf.TextUnformatted(seg.c_str(), nullptr);
+            smf.SameLine(0.0f, 0.0f);
+            {
+                ScopedColor c(smf, kColGreen);
+                smf.TextUnformatted(("已翻译 " + std::to_string(nDone) + "   ").c_str(), nullptr);
+            }
+            smf.SameLine(0.0f, 0.0f);
+            {
+                ScopedColor c(smf, nTodo > 0 ? kColAmber : kColMuted);
+                smf.TextUnformatted(("未翻译 " + std::to_string(nTodo) + "   ").c_str(), nullptr);
+            }
+            smf.SameLine(0.0f, 0.0f);
+            {
+                ScopedColor c(smf, nDirty > 0 ? kColBlue : kColMuted);
+                smf.TextUnformatted(("未提交修改 " + std::to_string(nDirty)).c_str(), nullptr);
+            }
+        }
+        {
+            const float frac = (nTotal > 0) ? static_cast<float>(nDone) / static_cast<float>(nTotal) : 1.0f;
+            const int pct = (nTotal > 0) ? static_cast<int>(frac * 100.0f + 0.5f) : 100;
+            const std::string overlay = std::to_string(nDone) + " / " + std::to_string(nTotal) + "  (" + std::to_string(pct) + "%)";
+            smf.ProgressBar(frac, ImVec2{420.0f, 0.0f}, overlay.c_str());
+        }
+
+        // ---------------- 操作工具栏 ----------------
+        smf.SeparatorText("操作");
         bool isCollecting = false;
         {
             std::lock_guard<std::mutex> lock(g_mu);
             isCollecting = g_collecting;
         }
 
-        // 第一排按钮：应用修改、扫描新标题
-        const std::string applyLabel = "应用修改 (" + std::to_string(dirtyCount) + ")##smtt_btn_apply";
+        // 第一排按钮：应用修改、扫描新标题（## 后缀固定 ID 不变，保证 ImGui 状态与测试定位稳定）
+        const std::string applyLabel = "应用修改 (" + std::to_string(nDirty) + ")##smtt_btn_apply";
         if (smf.Button(applyLabel.c_str(), ImVec2{0.0f, 0.0f})) {
             std::map<std::string, std::string> toSave;
             size_t okCnt = 0, failCnt = 0;
@@ -1272,62 +1341,119 @@ void __stdcall RenderTranslatorPage() {
             }
         }
         smf.SameLine(0.0f, -1.0f);
-        smf.TextUnformatted(isCollecting ? "（后台扫描中…）" : "", nullptr);
+        {
+            ScopedColor c(smf, isCollecting ? kColBlue : kColMuted);
+            smf.TextUnformatted(isCollecting ? "（后台扫描中…）" : "", nullptr);
+        }
 
         if (!g_banner.empty()) {
-            smf.Separator();
-            const std::string line = (g_bannerError ? std::string("[注意] ") : std::string("[状态] ")) + g_banner;
-            smf.TextUnformatted(line.c_str(), nullptr);
+            ScopedColor c(smf, g_bannerError ? kColRed : kColGreen);
+            smf.TextUnformatted(g_banner.c_str(), nullptr);
         }
 
-        smf.Separator();
-        smf.TextUnformatted("过滤搜索（按原文或输入框内译文筛选）：", nullptr);
-        smf.SetNextItemWidth(420.0f);
-        smf.InputTextWithHint("##smtt_filter", "输入关键字过滤，留空显示全部", g_filterBuf, sizeof(g_filterBuf), 0, nullptr, nullptr);
-        smf.Separator();
+        // ---------------- 过滤 + 标签页 ----------------
+        smf.SeparatorText("标题列表（输入回车或点出输入框即生效）");
+        smf.SetNextItemWidth(360.0f);
+        smf.InputTextWithHint("##smtt_filter", "搜索过滤（按英文原文或输入框文字）", g_filterBuf, sizeof(g_filterBuf), 0, nullptr, nullptr);
 
         const std::string filterLower = LowerAscii(g_filterBuf);
-        size_t shown = 0;
-        for (size_t i = 0; i < g_uiRows.size(); ++i) {
-            auto& r = g_uiRows[i];  // 循环体内绝不增删/重排 g_uiRows，保证 r.buf 地址稳定
-            if (!filterLower.empty() &&
-                LowerAscii(r.origKey).find(filterLower) == std::string::npos &&
-                LowerAscii(r.buf).find(filterLower) == std::string::npos) {
-                continue;
-            }
-            ++shown;
 
-            smf.SetNextItemWidth(360.0f);
-            const std::string label = "##smtt_val_" + std::to_string(i);
-            const bool enterPressed = smf.InputTextWithHint(
-                label.c_str(), "填入译文（留空恢复英文）", r.buf, sizeof(r.buf),
-                kInputFlagEnterReturnsTrue, nullptr, nullptr);
-            // 注意：IsItem* 必须紧跟被查询的输入框控件调用，放在 SameLine/TextUnformatted 之前！
-            const bool focusLostAfterEdit = smf.IsItemDeactivatedAfterEdit();
+        // 抽出行渲染函数：mode 0=待翻译, 1=已翻译, 2=全部；绝不重排/增删 g_uiRows，保证 buf 指针稳定
+        auto renderRows = [&](int mode) {
+            size_t shown = 0;
+            for (size_t i = 0; i < g_uiRows.size(); ++i) {
+                auto& r = g_uiRows[i];
+                if (mode == 0 && !r.value.empty()) continue;
+                if (mode == 1 && r.value.empty()) continue;
+                if (!filterLower.empty() &&
+                    LowerAscii(r.origKey).find(filterLower) == std::string::npos &&
+                    LowerAscii(r.buf).find(filterLower) == std::string::npos) {
+                    continue;
+                }
+                ++shown;
 
-            smf.SameLine(0.0f, -1.0f);
-            smf.TextUnformatted(r.origKey.c_str(), nullptr);
+                // 第一行：状态徽标（颜色 + 文字双区分） + 英文原名对照
+                {
+                    const char* badge = r.IsDirty() ? "[未提交] " : (r.value.empty() ? "[待译] " : "[已译] ");
+                    std::uint32_t col = r.IsDirty() ? kColBlue : (r.value.empty() ? kColAmber : kColGreen);
+                    ScopedColor c(smf, col);
+                    smf.TextUnformatted(badge, nullptr);
+                }
+                smf.SameLine(0.0f, 0.0f);
+                {
+                    ScopedColor c(smf, kColMuted);
+                    smf.TextUnformatted(("原文: " + r.origKey).c_str(), nullptr);
+                }
 
-            if (enterPressed || focusLostAfterEdit) {
-                if (r.IsDirty()) {
-                    std::map<std::string, std::string> toSave;
-                    if (ApplyRowModel(r, std::string(r.buf), toSave)) {
-                        FlushUpdatesToDisk(toSave);
+                // 第二行：译文输入框 + 行内「应用」「清除」小按钮 + 状态提示
+                smf.SetNextItemWidth(380.0f);
+                const std::string label = "##smtt_val_" + std::to_string(i);
+                const bool enterPressed = smf.InputTextWithHint(
+                    label.c_str(), "填入译文（留空恢复英文）", r.buf, sizeof(r.buf),
+                    kInputFlagEnterReturnsTrue, nullptr, nullptr);
+                // 必须紧跟输入框控件调用 IsItem*，放在 SameLine/Button/Text 之前！
+                const bool focusLostAfterEdit = smf.IsItemDeactivatedAfterEdit();
+
+                smf.SameLine(0.0f, -1.0f);
+                if (smf.SmallButton(("应用##smtt_row_apply_" + std::to_string(i)).c_str())) {
+                    if (r.IsDirty()) {
+                        std::map<std::string, std::string> toSave;
+                        if (ApplyRowModel(r, std::string(r.buf), toSave)) FlushUpdatesToDisk(toSave);
+                        else { g_banner = "该行未应用，见下方提示（词典未改动）。"; g_bannerError = true; }
                     } else {
-                        g_banner = "有 1 项未应用，请查看该输入框下方的提示（词典未改动）。";
-                        g_bannerError = true;
+                        r.message = "无未提交改动";
+                        r.messageIsError = false;
                     }
                 }
-            }
+                smf.SameLine(0.0f, -1.0f);
+                if (smf.SmallButton(("清除##smtt_row_clear_" + std::to_string(i)).c_str())) {
+                    std::map<std::string, std::string> toSave;
+                    if (ApplyRowModel(r, std::string(), toSave)) FlushUpdatesToDisk(toSave);
+                }
 
-            if (!r.message.empty()) {
-                smf.TextUnformatted((std::string(r.messageIsError ? "    [X] " : "    [√] ") + r.message).c_str(), nullptr);
+                // 回车或失焦提交（enterPressed / focusLostAfterEdit 已提前取值，不受后续控件影响）
+                if (enterPressed || focusLostAfterEdit) {
+                    if (r.IsDirty()) {
+                        std::map<std::string, std::string> toSave;
+                        if (ApplyRowModel(r, std::string(r.buf), toSave)) FlushUpdatesToDisk(toSave);
+                        else {
+                            g_banner = "有 1 项未应用，请查看该行的提示（词典未改动）。";
+                            g_bannerError = true;
+                        }
+                    }
+                }
+
+                if (!r.message.empty()) {
+                    smf.SameLine(0.0f, 12.0f);
+                    ScopedColor c(smf, r.messageIsError ? kColRed : kColMuted);
+                    smf.TextUnformatted(r.message.c_str(), nullptr);
+                }
+                smf.Separator();
             }
-            smf.Separator();
-        }
-        if (shown == 0) {
-            smf.TextUnformatted(g_uiRows.empty() ? "词典中暂无条目（首次扫描后会自动填充，或手动往 JSON 里添加）。"
-                                                : "没有匹配过滤条件的条目。", nullptr);
+            if (shown == 0) {
+                if (mode == 0) {
+                    ScopedColor c(smf, kColGreen);
+                    smf.TextUnformatted(g_uiRows.empty() ? "词典暂无条目（点「扫描新标题」自动收集，或手动往 JSON 添加）。"
+                                                        : "太好了，当前没有待翻译的标题！", nullptr);
+                } else {
+                    ScopedColor c(smf, kColMuted);
+                    smf.TextUnformatted(g_uiRows.empty() ? "词典暂无条目。" : "本分类下暂无条目（或均被过滤条件筛掉）。", nullptr);
+                }
+            }
+        };
+
+        if (smf.BeginTabBar("##smtt_tabbar", 0)) {
+            // ImGui 铁律：BeginTabItem 返回 true 时才调 EndTabItem；此处每个 if 块内立即配对，绝不跨 return
+            const std::string t1 = "待翻译 (" + std::to_string(nTodo) + ")##smtt_tab_todo";
+            if (smf.BeginTabItem(t1.c_str(), nullptr, 0)) { renderRows(0); smf.EndTabItem(); }
+
+            const std::string t2 = "已翻译 (" + std::to_string(nDone) + ")##smtt_tab_done";
+            if (smf.BeginTabItem(t2.c_str(), nullptr, 0)) { renderRows(1); smf.EndTabItem(); }
+
+            const std::string t3 = "全部 (" + std::to_string(nTotal) + ")##smtt_tab_all";
+            if (smf.BeginTabItem(t3.c_str(), nullptr, 0)) { renderRows(2); smf.EndTabItem(); }
+
+            smf.EndTabBar();
         }
     } catch (...) {
         // 异常绝不抛出 ImGui/SMF 渲染循环；记录一次日志便于排查空白页问题
@@ -1360,6 +1486,15 @@ void AttachToSmf() {
     g_smf.Separator = reinterpret_cast<decltype(g_smf.Separator)>(GetProcAddress(g_smf.module, "igSeparator"));
     g_smf.SetNextItemWidth = reinterpret_cast<decltype(g_smf.SetNextItemWidth)>(GetProcAddress(g_smf.module, "igSetNextItemWidth"));
     g_smf.IsItemDeactivatedAfterEdit = reinterpret_cast<decltype(g_smf.IsItemDeactivatedAfterEdit)>(GetProcAddress(g_smf.module, "igIsItemDeactivatedAfterEdit"));
+    g_smf.PushStyleColorU32 = reinterpret_cast<decltype(g_smf.PushStyleColorU32)>(GetProcAddress(g_smf.module, "igPushStyleColor_U32"));
+    g_smf.PopStyleColor = reinterpret_cast<decltype(g_smf.PopStyleColor)>(GetProcAddress(g_smf.module, "igPopStyleColor"));
+    g_smf.ProgressBar = reinterpret_cast<decltype(g_smf.ProgressBar)>(GetProcAddress(g_smf.module, "igProgressBar"));
+    g_smf.SeparatorText = reinterpret_cast<decltype(g_smf.SeparatorText)>(GetProcAddress(g_smf.module, "igSeparatorText"));
+    g_smf.SmallButton = reinterpret_cast<decltype(g_smf.SmallButton)>(GetProcAddress(g_smf.module, "igSmallButton"));
+    g_smf.BeginTabBar = reinterpret_cast<decltype(g_smf.BeginTabBar)>(GetProcAddress(g_smf.module, "igBeginTabBar"));
+    g_smf.BeginTabItem = reinterpret_cast<decltype(g_smf.BeginTabItem)>(GetProcAddress(g_smf.module, "igBeginTabItem"));
+    g_smf.EndTabItem = reinterpret_cast<decltype(g_smf.EndTabItem)>(GetProcAddress(g_smf.module, "igEndTabItem"));
+    g_smf.EndTabBar = reinterpret_cast<decltype(g_smf.EndTabBar)>(GetProcAddress(g_smf.module, "igEndTabBar"));
     if (g_smf.UiReady()) {
         g_smf.AddSectionItem(kPageSectionName, &RenderTranslatorPage);
         Log("[info] 已注册菜单内实时编辑页：%s（展开「菜单标题翻译」后点「实时编辑」即可实时改标题）", kPageSectionName);
@@ -1383,7 +1518,7 @@ void OnSkseMessage(SKSEMessagingInterface::Message* msg) {
 // 本插件不使用任何游戏结构 / 硬编码地址，声明为版本无关（仅签名级、无结构依赖）。
 extern "C" __declspec(dllexport) SKSEPluginVersionData SKSEPlugin_Version = {
     SKSEPluginVersionData::kVersion,
-    0x00020003,
+    0x00020100,
     "SKSEMenuTitleTranslate",
     "QINHEQWE",
     "",
