@@ -23,7 +23,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersionText = "2.0.2";
+constexpr const char* kPluginVersionText = "2.0.3";
 constexpr const wchar_t* kLogFileName = L"SKSEMenuTitleTranslate.log";
 constexpr const wchar_t* kDictFileName = L"SKSEMenuTitleTranslate.json";
 constexpr const wchar_t* kLegacyDictFileName = L"SMFTitleTranslate.json";  // 兼容 v1.6 及更早版本的词典名
@@ -932,8 +932,22 @@ void TryAddCandidate(const char* s, size_t len, std::set<std::string>& found,
     while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t')) --len;
     while (len > 0 && (s[0] == ' ' || s[0] == '\t')) { ++s; --len; }
     if (len < 3 || len > 80) return;
-    if (std::memchr(s, '/', len) != nullptr) return;  // 只收集顶层标题候选，不猜嵌套路径
-    if (std::memchr(s, '\\', len) != nullptr) return;  // 含反斜杠的基本都是路径串，不是分区名
+    if (std::memchr(s, '/', len) != nullptr || std::memchr(s, '\\', len) != nullptr) {
+        // 路径/URL 串：按分隔符切段，每段作为独立候选（PDB 调试路径常嵌入 mod 分区名，如 ...\SKSE ISL\build\...）。
+        // 段内不会再有分隔符；所有段仍需 GetSectionFlags 验证，垃圾段被 SMF 天然拒绝。
+        const char* segStart = s;
+        size_t segLen = 0;
+        for (size_t i = 0; i <= len; ++i) {
+            if (i == len || s[i] == '/' || s[i] == '\\') {
+                if (segLen >= 3) TryAddCandidate(segStart, segLen, found, known, unverified);
+                segStart = s + i + 1;
+                segLen = 0;
+            } else {
+                ++segLen;
+            }
+        }
+        return;
+    }
     std::string cand(s, len);
     if (known.count(cand) || found.count(cand)) return;
     std::uint32_t flags = 0;
@@ -1369,7 +1383,7 @@ void OnSkseMessage(SKSEMessagingInterface::Message* msg) {
 // 本插件不使用任何游戏结构 / 硬编码地址，声明为版本无关（仅签名级、无结构依赖）。
 extern "C" __declspec(dllexport) SKSEPluginVersionData SKSEPlugin_Version = {
     SKSEPluginVersionData::kVersion,
-    0x00020002,
+    0x00020003,
     "SKSEMenuTitleTranslate",
     "QINHEQWE",
     "",
