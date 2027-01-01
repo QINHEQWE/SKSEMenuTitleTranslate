@@ -587,21 +587,111 @@ std::string FillTmpl(const std::string& tmpl, std::initializer_list<std::string>
     return out;
 }
 
+// 运行时消息不存“翻译后的文本副本”，只存消息 ID + 参数；
+// 渲染时再用当前语言的 T() 现拼，这样切换界面语言后旧消息也会立刻跟随翻译。
+enum class MsgId : int {
+    None = 0,
+    // 行内提示
+    ActivePath,   // msgActivePrefix + arg(当前路径)
+    DictReady, ErrCtrl, ErrSlash,
+    TargetNow, NoSrcDup, SavedOnly, WasEn, Synced, Restored, Applied, DupFail, NoDirty, RowWriteFail,
+    // 顶部横幅
+    BannerSaved, BannerWriteFail, RowNotApplied, BannerRowFail,
+    BannerScanBusy, BannerScanStart, BannerScanFail, BannerReloadOk, BannerReloadFail,
+    // 带数字参数的模板消息：a/b/c 依次对应 fmtBatchOk / fmtBatchPartial / fmtResetDone 的 {}
+    BatchOk, BatchPartial, ResetDone,
+};
+
+struct MsgParam {
+    int a = 0, b = 0, c = 0;
+    std::string arg;
+};
+
+bool IsErrMsg(MsgId id) {
+    switch (id) {
+        case MsgId::ErrCtrl: case MsgId::ErrSlash: case MsgId::NoSrcDup: case MsgId::DupFail:
+        case MsgId::RowWriteFail: case MsgId::BannerWriteFail: case MsgId::RowNotApplied:
+        case MsgId::BannerRowFail: case MsgId::BannerScanFail: case MsgId::BannerReloadFail:
+            return true;
+        default:
+            return false;
+    }
+}
+
+std::string RenderMsg(MsgId id, const MsgParam& p) {
+    const Lang& L = T();
+    switch (id) {
+        case MsgId::ActivePath: return std::string(L.msgActivePrefix) + p.arg;
+        case MsgId::DictReady: return L.msgDictReady;
+        case MsgId::ErrCtrl: return L.errCtrl;
+        case MsgId::ErrSlash: return L.errSlash;
+        case MsgId::TargetNow: return L.msgTargetNow;
+        case MsgId::NoSrcDup: return L.msgNoSrcDup;
+        case MsgId::SavedOnly: return L.msgSavedOnly;
+        case MsgId::WasEn: return L.msgWasEn;
+        case MsgId::Synced: return L.msgSynced;
+        case MsgId::Restored: return L.msgRestored;
+        case MsgId::Applied: return L.msgApplied;
+        case MsgId::DupFail: return L.msgDupFail;
+        case MsgId::NoDirty: return L.msgNoDirty;
+        case MsgId::RowWriteFail: return L.rowWriteFail;
+        case MsgId::BannerSaved: return L.bannerSaved;
+        case MsgId::BannerWriteFail: return L.bannerWriteFail;
+        case MsgId::RowNotApplied: return L.rowNotApplied;
+        case MsgId::BannerRowFail: return L.bannerRowFail;
+        case MsgId::BannerScanBusy: return L.bannerScanBusy;
+        case MsgId::BannerScanStart: return L.bannerScanStart;
+        case MsgId::BannerScanFail: return L.bannerScanFail;
+        case MsgId::BannerReloadOk: return L.bannerReloadOk;
+        case MsgId::BannerReloadFail: return L.bannerReloadFail;
+        case MsgId::BatchOk: {
+            const int total = p.a + p.b;
+            return FillTmpl(L.fmtBatchOk, {std::to_string(total), std::to_string(p.a)});
+        }
+        case MsgId::BatchPartial: {
+            const int total = p.a + p.b;
+            return FillTmpl(L.fmtBatchPartial, {std::to_string(total), std::to_string(p.a), std::to_string(p.b)});
+        }
+        case MsgId::ResetDone:
+            return FillTmpl(L.fmtResetDone, {std::to_string(p.a)});
+        default:
+            return std::string();
+    }
+}
+
 struct UiRow {
     std::string origKey;       // 词典原始键（原文）
     std::string value;         // 词典里已保存的译文（"" 表示未翻译/保留英文）
     std::string currentPath;   // 当前在 SMF 菜单树里的路径（中文已生效时=译文路径，否则=origKey）
     char buf[1024] = {};       // 常驻输入缓冲（固定地址；只在渲染线程读写）
-    std::string message;       // 最近一次操作的结果提示
+    MsgId msgId = MsgId::None; // 最近一次操作的结果提示（ID + 参数，渲染时按当前语言现拼）
+    std::string msgArg;
     bool messageIsError = false;
 
     bool IsDirty() const { return std::string(buf) != value; }
+    std::string MessageText() const { return RenderMsg(msgId, MsgParam{0, 0, 0, msgArg}); }
 };
 
 std::vector<UiRow> g_uiRows;   // 仅游戏渲染线程访问（后台收集线程绝不碰它）
 char g_filterBuf[256] = {};
-std::string g_banner;          // 页面顶部横幅消息
+MsgId g_bannerId = MsgId::None;   // 页面顶部横幅消息（主段）
+MsgParam g_bannerP;
+MsgId g_bannerTailId = MsgId::None;  // 追加段（写盘失败横幅后再追加批量结果）
+MsgParam g_bannerTailP;
 bool g_bannerError = false;
+
+void SetBanner(MsgId id, int a = 0, int b = 0, int c = 0, const std::string& arg = std::string()) {
+    g_bannerId = id;
+    g_bannerP = MsgParam{a, b, c, arg};
+    g_bannerTailId = MsgId::None;
+    g_bannerTailP = MsgParam{};
+    g_bannerError = IsErrMsg(id);
+}
+
+void AppendBanner(MsgId id, int a = 0, int b = 0, int c = 0) {
+    g_bannerTailId = id;
+    g_bannerTailP = MsgParam{a, b, c, std::string()};
+}
 
 void SetRowBuf(UiRow& r, const std::string& s) {
     std::memset(r.buf, 0, sizeof(r.buf));
@@ -727,16 +817,16 @@ void SyncUiRowsFromDisk(bool preserveDirty) {
         SetRowBuf(r, v);
         r.currentPath = ResolveCurrentPath(k, v);
         if (!v.empty()) {
-            if (r.currentPath != k) r.message = std::string(T().msgActivePrefix) + r.currentPath;
-            else r.message = T().msgDictReady;
-        } else r.message.clear();
+            if (r.currentPath != k) { r.msgId = MsgId::ActivePath; r.msgArg = r.currentPath; }
+            else { r.msgId = MsgId::DictReady; r.msgArg.clear(); }
+        } else { r.msgId = MsgId::None; r.msgArg.clear(); }
         r.messageIsError = false;
 
         if (preserveDirty) {
             for (const auto& old : g_uiRows) {
                 if (old.origKey == k) {
-                    if (old.IsDirty()) { SetRowBuf(r, old.buf); r.message = old.message; r.messageIsError = old.messageIsError; }
-                    else { r.message = old.message; r.messageIsError = old.messageIsError; }
+                    if (old.IsDirty()) { SetRowBuf(r, old.buf); }
+                    r.msgId = old.msgId; r.msgArg = old.msgArg; r.messageIsError = old.messageIsError;
                     break;
                 }
             }
@@ -752,7 +842,8 @@ bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::str
     const std::string newVal = Trim(desiredValRaw);
     const int valErr = ValidateLeafText(newVal);
     if (valErr != 0) {
-        r.message = (valErr == 1) ? T().errCtrl : T().errSlash;
+        r.msgId = (valErr == 1) ? MsgId::ErrCtrl : MsgId::ErrSlash;
+        r.msgArg.clear();
         r.messageIsError = true;
         return false;
     }
@@ -772,12 +863,12 @@ bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::str
             // 若目标正是本条词典已有的译文路径，则视为已生效
             if (Trim(r.value) == newVal && !newVal.empty()) {
                 r.currentPath = targetPath;
-                r.message = T().msgTargetNow;
+                r.msgId = MsgId::TargetNow; r.msgArg.clear();
                 r.messageIsError = false;
                 toSave[r.origKey] = newVal;
                 return true;
             }
-            r.message = T().msgNoSrcDup;
+            r.msgId = MsgId::NoSrcDup; r.msgArg.clear();
             r.messageIsError = true;
             return false;
         }
@@ -791,7 +882,7 @@ bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::str
             g_applied.erase(r.origKey);  // 尚未在菜单里落地，保持可被 ApplyOnce 重试
             g_lastAppliedTarget.erase(r.origKey);
         }
-        r.message = T().msgSavedOnly;
+        r.msgId = MsgId::SavedOnly; r.msgArg.clear();
         r.messageIsError = false;
         return true;
     }
@@ -803,7 +894,7 @@ bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::str
         SetRowBuf(r, newVal);
         r.currentPath = srcPath;
         { std::lock_guard<std::mutex> lock(g_mu); if (newVal.empty()) { g_applied.erase(r.origKey); g_lastAppliedTarget.erase(r.origKey); } else { g_applied.insert(r.origKey); g_lastAppliedTarget[r.origKey] = targetPath; } }
-        r.message = newVal.empty() ? T().msgWasEn : T().msgSynced;
+        r.msgId = newVal.empty() ? MsgId::WasEn : MsgId::Synced; r.msgArg.clear();
         r.messageIsError = false;
         return true;
     }
@@ -819,12 +910,12 @@ bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::str
             if (newVal.empty()) { g_applied.erase(r.origKey); g_lastAppliedTarget.erase(r.origKey); }
             else { g_applied.insert(r.origKey); g_lastAppliedTarget[r.origKey] = targetPath; }
         }
-        r.message = newVal.empty() ? T().msgRestored : T().msgApplied;
+        r.msgId = newVal.empty() ? MsgId::Restored : MsgId::Applied; r.msgArg.clear();
         r.messageIsError = false;
         return true;
     }
 
-    r.message = T().msgDupFail;
+    r.msgId = MsgId::DupFail; r.msgArg.clear();
     r.messageIsError = true;
     return false;
 }
@@ -1316,17 +1407,15 @@ bool StartCollector(bool manual) {
 void FlushUpdatesToDisk(const std::map<std::string, std::string>& toSave) {
     if (toSave.empty()) return;
     if (SaveEntriesToDictionary(toSave)) {
-        g_banner = T().bannerSaved;
-        g_bannerError = false;
+        SetBanner(MsgId::BannerSaved);
     } else {
-        g_banner = T().bannerWriteFail;
-        g_bannerError = true;
+        SetBanner(MsgId::BannerWriteFail);
         // 内存 g_entries 同步为菜单当前已生效的状态，避免下次 ApplyOnce 把刚改的标题又改回旧值；
         // 同时在对应行提示里标明未持久化，重启后会还原。
         std::map<std::string, std::string> curVals;
         for (auto& r : g_uiRows) {
             if (toSave.count(r.origKey)) {
-                r.message = T().rowWriteFail;
+                r.msgId = MsgId::RowWriteFail; r.msgArg.clear();
                 r.messageIsError = true;
             }
             std::string v = Trim(r.value);
@@ -1412,23 +1501,19 @@ void __stdcall RenderTranslatorPage() {
                 if (ApplyRowModel(r, std::string(r.buf), toSave)) ++okCnt; else ++failCnt;
             }
             FlushUpdatesToDisk(toSave);
-            const std::string extra = (failCnt > 0)
-                ? FillTmpl(T().fmtBatchPartial, {std::to_string(okCnt + failCnt), std::to_string(okCnt), std::to_string(failCnt)})
-                : FillTmpl(T().fmtBatchOk, {std::to_string(okCnt + failCnt), std::to_string(okCnt)});
-            if (!g_bannerError) g_banner = extra; else g_banner += " " + extra;
+            const MsgId batchId = (failCnt > 0) ? MsgId::BatchPartial : MsgId::BatchOk;
+            if (g_bannerError) AppendBanner(batchId, (int)okCnt, (int)failCnt);
+            else SetBanner(batchId, (int)okCnt, (int)failCnt);
         }
         smf.SameLine(0.0f, -1.0f);
         const std::string scanLabel = std::string(T().scanBtn) + "##smtt_btn_scan";
         if (smf.Button(scanLabel.c_str(), ImVec2{0.0f, 0.0f})) {
             if (isCollecting) {
-                g_banner = T().bannerScanBusy;
-                g_bannerError = false;
+                SetBanner(MsgId::BannerScanBusy);
             } else if (StartCollector(true)) {
-                g_banner = T().bannerScanStart;
-                g_bannerError = false;
+                SetBanner(MsgId::BannerScanStart);
             } else {
-                g_banner = T().bannerScanFail;
-                g_bannerError = true;
+                SetBanner(MsgId::BannerScanFail);
             }
         }
 
@@ -1442,8 +1527,7 @@ void __stdcall RenderTranslatorPage() {
             }
             FlushUpdatesToDisk(toSave);
             if (!g_bannerError) {
-                g_banner = FillTmpl(T().fmtResetDone, {std::to_string(resetCnt)});
-                g_bannerError = false;
+                SetBanner(MsgId::ResetDone, (int)resetCnt);
             }
         }
         smf.SameLine(0.0f, -1.0f);
@@ -1452,11 +1536,9 @@ void __stdcall RenderTranslatorPage() {
             if (LoadDictionary()) {
                 ApplyOnce();
                 SyncUiRowsFromDisk(false);
-                g_banner = T().bannerReloadOk;
-                g_bannerError = false;
+                SetBanner(MsgId::BannerReloadOk);
             } else {
-                g_banner = T().bannerReloadFail;
-                g_bannerError = true;
+                SetBanner(MsgId::BannerReloadFail);
             }
         }
         smf.SameLine(0.0f, -1.0f);
@@ -1465,9 +1547,16 @@ void __stdcall RenderTranslatorPage() {
             smf.TextUnformatted(isCollecting ? T().scanningSuffix : "", nullptr);
         }
 
-        if (!g_banner.empty()) {
-            ScopedColor c(smf, g_bannerError ? kColRed : kColGreen);
-            smf.TextUnformatted(g_banner.c_str(), nullptr);
+        if (g_bannerId != MsgId::None) {
+            std::string bannerText = RenderMsg(g_bannerId, g_bannerP);
+            if (g_bannerTailId != MsgId::None) {
+                const std::string tail = RenderMsg(g_bannerTailId, g_bannerTailP);
+                if (!tail.empty()) bannerText += " " + tail;
+            }
+            if (!bannerText.empty()) {
+                ScopedColor c(smf, g_bannerError ? kColRed : kColGreen);
+                smf.TextUnformatted(bannerText.c_str(), nullptr);
+            }
         }
 
         // ---------------- 过滤 + 标签页 ----------------
@@ -1514,9 +1603,9 @@ void __stdcall RenderTranslatorPage() {
                     if (r.IsDirty()) {
                         std::map<std::string, std::string> toSave;
                         if (ApplyRowModel(r, std::string(r.buf), toSave)) FlushUpdatesToDisk(toSave);
-                        else { g_banner = T().rowNotApplied; g_bannerError = true; }
+                        else { SetBanner(MsgId::RowNotApplied); }
                     } else {
-                        r.message = T().msgNoDirty;
+                        r.msgId = MsgId::NoDirty; r.msgArg.clear();
                         r.messageIsError = false;
                     }
                 }
@@ -1530,14 +1619,18 @@ void __stdcall RenderTranslatorPage() {
                     if (r.IsDirty()) {
                         std::map<std::string, std::string> toSave;
                         if (ApplyRowModel(r, std::string(r.buf), toSave)) FlushUpdatesToDisk(toSave);
-                        else { g_banner = T().bannerRowFail; g_bannerError = true; }
+                        else { SetBanner(MsgId::BannerRowFail); }
                     }
                 }
 
-                if (!r.message.empty()) {
-                    smf.SameLine(0.0f, 12.0f);
-                    ScopedColor c(smf, r.messageIsError ? kColRed : kColMuted);
-                    smf.TextUnformatted(r.message.c_str(), nullptr);
+                if (r.msgId != MsgId::None) {
+                    const std::string& msgArg = (r.msgId == MsgId::ActivePath) ? r.currentPath : r.msgArg;
+                    const std::string rowMsg = RenderMsg(r.msgId, MsgParam{0, 0, 0, msgArg});
+                    if (!rowMsg.empty()) {
+                        smf.SameLine(0.0f, 12.0f);
+                        ScopedColor c(smf, r.messageIsError ? kColRed : kColMuted);
+                        smf.TextUnformatted(rowMsg.c_str(), nullptr);
+                    }
                 }
                 smf.Separator();
             }
