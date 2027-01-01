@@ -33,7 +33,7 @@
 
 namespace {
 
-constexpr const char* kPluginVersionText = "2.3.0";
+constexpr const char* kPluginVersionText = "2.3.1";
 constexpr const wchar_t* kLogFileName = L"SKSEMenuTitleTranslate.log";
 constexpr const wchar_t* kDictFileName = L"SKSEMenuTitleTranslate.json";
 constexpr const wchar_t* kLegacyDictFileName = L"SMFTitleTranslate.json";  // 兼容 v1.6 及更早版本的词典名
