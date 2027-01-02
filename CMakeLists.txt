@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.21)
 
-project(SKSEMenuTitleTranslate VERSION 2.3.2 LANGUAGES CXX RC)
+project(SKSEMenuTitleTranslate VERSION 2.3.3 LANGUAGES CXX RC)
 
 # One DLL covers Skyrim SE 1.5.97 and AE 1.6.x/1.7.x (CommonLibSSE-NG multi-targeting).
 set(ENABLE_SKYRIM_SE ON CACHE BOOL "" FORCE)

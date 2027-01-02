@@ -127,7 +127,9 @@ struct SmfApi {
 constexpr int kSmfEventOpenMenu = 1;
 
 // ---------------------------------------------------------------- 状态
-SmfApi g_smf;
+SmfApi g_smf;                 // 主框架（接入顺序：AMF 优先，其次 SMF 本体）
+SmfApi g_smfAlt;              // 并存的第二个框架（SMF 与 AMF 同时安装时各自接入）
+SmfApi* g_curFw = &g_smf;     // 当前正在触发本插件回调的框架（菜单内实时编辑页绘制用；两个框架各有独立 ImGui 上下文）
 std::wstring g_dir;      // 插件虚拟目录（MO2 下写这里会落 Overwrite）
 std::wstring g_outDir;   // 实际输出目录：默认解析为 mod 的真实目录；失败时退回 g_dir
 std::wstring g_dictFilePath;  // 本次实际使用的词典文件完整路径（新建或已存在）
@@ -940,11 +942,31 @@ bool SaveEntriesToDictionary(const std::map<std::string, std::string>& updates) 
     return true;
 }
 
+// ---------------------------------------------------------------- 多框架助手（SMF 与 AMF 并存时对两个注册表同等操作）
+bool AnyFrameworkReady() {
+    return g_smf.Ready() || g_smfAlt.Ready();
+}
+bool AnySectionExists(const char* path, std::uint32_t* out) {
+    if (g_smf.GetSectionFlags && g_smf.GetSectionFlags(path, out)) return true;
+    if (g_smfAlt.GetSectionFlags && g_smfAlt.GetSectionFlags(path, out)) return true;
+    return false;
+}
+// 在所有已接入框架中执行改名；返回成功的框架数（同一个分区名可能同时存在于两个注册表）
+int RenameAllFrameworks(const char* path, const char* newName) {
+    int n = 0;
+    if (g_smf.RenameSection && g_smf.RenameSection(path, newName)) ++n;
+    if (g_smfAlt.RenameSection && g_smfAlt.RenameSection(path, newName)) ++n;
+    return n;
+}
+bool AnyRenameAvailable() {
+    return (g_smf.RenameSection && g_smf.GetSectionFlags) || (g_smfAlt.RenameSection && g_smfAlt.GetSectionFlags);
+}
+
 // 估算某条目当前在 SMF 菜单树中的路径
 std::string ResolveCurrentPath(const std::string& origKey, const std::string& value) {
-    if (!g_smf.GetSectionFlags) return origKey;
+    if (!g_smf.GetSectionFlags && !g_smfAlt.GetSectionFlags) return origKey;
     std::uint32_t fl = 0;
-    if (g_smf.GetSectionFlags(origKey.c_str(), &fl)) return origKey;
+    if (AnySectionExists(origKey.c_str(), &fl)) return origKey;
     std::string lastPath;
     {
         std::lock_guard<std::mutex> lock(g_mu);
@@ -952,11 +974,11 @@ std::string ResolveCurrentPath(const std::string& origKey, const std::string& va
         if (it != g_lastAppliedTarget.end()) lastPath = it->second;
     }
     // lastPath 是本进程实际改名到的路径；若优先返回已存在的 target 撞名路径，可能指向其它 mod 的同名分区
-    if (!lastPath.empty() && lastPath != origKey && g_smf.GetSectionFlags(lastPath.c_str(), &fl)) return lastPath;
+    if (!lastPath.empty() && lastPath != origKey && AnySectionExists(lastPath.c_str(), &fl)) return lastPath;
     const std::string cleanValue = Trim(value);
     if (!cleanValue.empty()) {
         const std::string target = MakeTargetPath(origKey, cleanValue);
-        if (target != origKey && g_smf.GetSectionFlags(target.c_str(), &fl)) return target;
+        if (target != origKey && AnySectionExists(target.c_str(), &fl)) return target;
     }
     return origKey;
 }
@@ -1036,8 +1058,8 @@ bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::str
 
     std::uint32_t fl = 0;
     std::string srcPath;
-    if (g_smf.GetSectionFlags(r.currentPath.c_str(), &fl)) srcPath = r.currentPath;
-    else if (r.currentPath != r.origKey && g_smf.GetSectionFlags(r.origKey.c_str(), &fl)) srcPath = r.origKey;
+    if (AnySectionExists(r.currentPath.c_str(), &fl)) srcPath = r.currentPath;
+    else if (r.currentPath != r.origKey && AnySectionExists(r.origKey.c_str(), &fl)) srcPath = r.origKey;
     if (srcPath.empty()) {
         std::string lastPath;
         {
@@ -1045,12 +1067,12 @@ bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::str
             auto it = g_lastAppliedTarget.find(r.origKey);
             if (it != g_lastAppliedTarget.end()) lastPath = it->second;
         }
-        if (!lastPath.empty() && lastPath != r.currentPath && g_smf.GetSectionFlags(lastPath.c_str(), &fl)) srcPath = lastPath;
+        if (!lastPath.empty() && lastPath != r.currentPath && AnySectionExists(lastPath.c_str(), &fl)) srcPath = lastPath;
     }
 
     // 分支 A：菜单树里当前找不到源节点（对应 mod 未加载等）
     if (srcPath.empty()) {
-        if (targetPath != r.origKey && g_smf.GetSectionFlags(targetPath.c_str(), &fl)) {
+        if (targetPath != r.origKey && AnySectionExists(targetPath.c_str(), &fl)) {
             // 若目标正是本条词典已有的译文路径，则视为已生效
             if (Trim(r.value) == newVal && !newVal.empty()) {
                 r.currentPath = targetPath;
@@ -1090,8 +1112,8 @@ bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::str
         return true;
     }
 
-    // 分支 C：真正调用 SMF RenameSection（同步校验重名/路径合法性）
-    if (g_smf.RenameSection(srcPath.c_str(), targetLeaf.c_str())) {
+    // 分支 C：真正调用框架 RenameSection（同步校验重名/路径合法性；两个框架并存时各自改名）
+    if (RenameAllFrameworks(srcPath.c_str(), targetLeaf.c_str()) > 0) {
         toSave[r.origKey] = newVal;
         r.value = newVal;
         SetRowBuf(r, newVal);
@@ -1118,7 +1140,7 @@ bool WarnOnce(const std::string& key) {
 }
 
 void ApplyOnce() {
-    if (!g_smf.Ready() || !g_dictLoaded.load()) return;
+    if (!AnyFrameworkReady() || !g_dictLoaded.load()) return;
     std::vector<std::pair<std::string, std::string>> snapshot;
     {
         std::lock_guard<std::mutex> lock(g_mu);
@@ -1145,13 +1167,13 @@ void ApplyOnce() {
 
         // 源路径选择：优先英文原名；原名不在而本进程上次改到的路径在，则用上次的路径（支持 中文A->中文B）
         std::string srcPath = orig;
-        const bool origExists = g_smf.GetSectionFlags(orig.c_str(), &flags);
-        if (!origExists && !lastPath.empty() && lastPath != orig && g_smf.GetSectionFlags(lastPath.c_str(), &flags)) {
+        const bool origExists = AnySectionExists(orig.c_str(), &flags);
+        if (!origExists && !lastPath.empty() && lastPath != orig && AnySectionExists(lastPath.c_str(), &flags)) {
             srcPath = lastPath;
         }
 
-        if (!g_smf.GetSectionFlags(srcPath.c_str(), &flags)) {
-            if (g_smf.GetSectionFlags(target.c_str(), &flags)) {
+        if (!AnySectionExists(srcPath.c_str(), &flags)) {
+            if (AnySectionExists(target.c_str(), &flags)) {
                 // 源节点已不在但目标在：若目标就是本条译文对应的目标则视为已完成
                 std::lock_guard<std::mutex> lock(g_mu);
                 g_applied.insert(orig);
@@ -1169,12 +1191,12 @@ void ApplyOnce() {
             continue;  // 已经是目标名，无需改名
         }
 
-        if (g_smf.GetSectionFlags(target.c_str(), &flags)) {
+        if (AnySectionExists(target.c_str(), &flags)) {
             if (WarnOnce("dup:" + orig)) Log("[warn] 译名与已有分区重名，已跳过: %s -> %s", orig.c_str(), cleanTrans.c_str());
             continue;
         }
 
-        if (g_smf.RenameSection(srcPath.c_str(), cleanTrans.c_str())) {
+        if (RenameAllFrameworks(srcPath.c_str(), cleanTrans.c_str()) > 0) {
             {
                 std::lock_guard<std::mutex> lock(g_mu);
                 g_applied.insert(orig);
@@ -1189,7 +1211,7 @@ void ApplyOnce() {
 
 // 词典热重载后：把已从词典中移除或清空的键在本会话改到的中文名恢复为英文原名
 void RevertRemovedTranslations() {
-    if (!g_smf.Ready() || !g_smf.RenameSection || !g_smf.GetSectionFlags) return;
+    if (!AnyFrameworkReady() || !AnyRenameAvailable()) return;
     std::vector<std::pair<std::string, std::string>> candidates;  // (origKey, lastAppliedTarget)
     {
         std::lock_guard<std::mutex> lock(g_mu);
@@ -1203,19 +1225,19 @@ void RevertRemovedTranslations() {
         std::uint32_t fl = 0;
         const std::string origLeaf = LeafOfPath(orig);
         const std::string targetOrig = MakeTargetPath(orig, origLeaf);
-        if (lastPath.empty() || lastPath == targetOrig || !g_smf.GetSectionFlags(lastPath.c_str(), &fl)) {
+        if (lastPath.empty() || lastPath == targetOrig || !AnySectionExists(lastPath.c_str(), &fl)) {
             std::lock_guard<std::mutex> lock(g_mu);
             g_applied.erase(orig);
             g_lastAppliedTarget.erase(orig);
             continue;
         }
-        if (g_smf.GetSectionFlags(targetOrig.c_str(), &fl)) {
+        if (AnySectionExists(targetOrig.c_str(), &fl)) {
             if (WarnOnce("revertdup:" + orig)) {
                 Log("[warn] 重载词典恢复英文跳过（原英文名已被其它分区占用）: %s -> %s", lastPath.c_str(), targetOrig.c_str());
             }
             continue;
         }
-        if (g_smf.RenameSection(lastPath.c_str(), origLeaf.c_str())) {
+        if (RenameAllFrameworks(lastPath.c_str(), origLeaf.c_str()) > 0) {
             {
                 std::lock_guard<std::mutex> lock(g_mu);
                 g_applied.erase(orig);
@@ -1402,7 +1424,7 @@ void TryAddCandidate(const char* s, size_t len, std::set<std::string>& found,
     std::string cand(s, len);
     if (known.count(cand) || found.count(cand) || unverified.count(cand)) return;
     std::uint32_t flags = 0;
-    if (g_smf.GetSectionFlags(cand.c_str(), &flags)) found.insert(std::move(cand));
+    if (AnySectionExists(cand.c_str(), &flags)) found.insert(std::move(cand));
     else unverified.insert(std::move(cand));
 }
 
@@ -1484,6 +1506,16 @@ std::vector<std::string> MakeNameVariants(const std::string& s) {
         if (std::find(out.begin(), out.end(), v) == out.end()) out.push_back(v);
     };
     if (!s.empty() && s[0] == '@') tryAdd(s.substr(1));
+    // 前缀垃圾剥离：DLL 里的字符串常量常紧贴前面的数值常量，其末字节可能是可打印 ASCII
+    // （例如 float 1.0f 的 0x3F 就是 '?'，把 "Attack Trails" 粘成 "?Attack Trails"）。
+    // 整串验证失败后，尝试去掉开头 1~3 个字符（前缀须为非字母字符或数字，遇到字母即停止）再验证。
+    for (size_t i = 1; i <= 3 && i + 2 < s.size(); ++i) {
+        const unsigned char prev = static_cast<unsigned char>(s[i - 1]);
+        const unsigned char cur = static_cast<unsigned char>(s[i]);
+        if (std::isalnum(prev) && !std::isdigit(prev)) break;  // 前缀以字母开头：不是数值常量的尾巴
+        if (!std::isalnum(cur)) continue;                      // 还没走到分区名的首字符
+        tryAdd(s.substr(i));
+    }
     const std::string lower = LowerAscii(s);
     static const char* kSuffixes[] = { ".esp", ".esm", ".dll", ".ini", ".txt", ".log" };
     for (const char* suf : kSuffixes) {
@@ -1554,7 +1586,7 @@ DWORD WINAPI CollectorThread(LPVOID) {
             for (const auto& cand : unverified) {
                 for (const auto& v : MakeNameVariants(cand)) {
                     if (found.count(v) || known.count(v) || unverified.count(v)) continue;
-                    if (g_smf.GetSectionFlags(v.c_str(), &vf)) { found.insert(v); break; }
+                    if (AnySectionExists(v.c_str(), &vf)) { found.insert(v); break; }
                 }
             }
         }
@@ -1676,7 +1708,7 @@ void FlushUpdatesToDisk(const std::map<std::string, std::string>& toSave) {
 
 void __stdcall RenderTranslatorPage() {
     try {
-        auto& smf = g_smf;
+        auto& smf = *g_curFw;  // 由哪个框架的菜单触发绘制，就用哪个框架的 ig* 导出（ImGui 上下文各自独立）
         static bool s_uiInitDone = false;
         const bool wantSync = g_uiNeedSync.exchange(false);
         if (!s_uiInitDone || wantSync) {
@@ -1921,47 +1953,96 @@ void __stdcall RenderTranslatorPage() {
     }
 }
 
+// 两个框架并存时，同一编辑页注册进两个菜单；回调入口先切换当前框架，
+// 绘制调用（ig* 导出与 ImGui 上下文）才能落到真正调用本回调的那一方。
+void __stdcall RenderTranslatorPagePrimary() {
+    g_curFw = &g_smf;
+    RenderTranslatorPage();
+}
+void __stdcall RenderTranslatorPageAlt() {
+    g_curFw = &g_smfAlt;
+    RenderTranslatorPage();
+}
+
 // ---------------------------------------------------------------- 接入
+// 解析一个框架模块的核心导出；导出齐全返回 true（不齐则复位并跳过该框架）
+bool AttachOneFramework(SmfApi& fw, HMODULE mod, const char* label) {
+    if (!mod) return false;
+    fw.RenameSection = reinterpret_cast<decltype(fw.RenameSection)>(GetProcAddress(mod, "RenameSection"));
+    fw.GetSectionFlags = reinterpret_cast<decltype(fw.GetSectionFlags)>(GetProcAddress(mod, "GetSectionFlags"));
+    fw.RegisterEventPriority = reinterpret_cast<decltype(fw.RegisterEventPriority)>(GetProcAddress(mod, "RegisterEventPriority"));
+    fw.GetMenuFrameworkVersion = reinterpret_cast<decltype(fw.GetMenuFrameworkVersion)>(GetProcAddress(mod, "GetMenuFrameworkVersion"));
+    if (!fw.Ready()) {
+        Log("[warn] %s 模块已加载但导出不全（需要 RenameSection / GetSectionFlags / RegisterEventPriority），跳过", label);
+        fw = SmfApi{};
+        return false;
+    }
+    fw.module = mod;
+    Log("[info] 已接入 %s %.2f", label, fw.GetMenuFrameworkVersion ? fw.GetMenuFrameworkVersion() : 0.0f);
+    return true;
+}
+
+// 在一个框架内注册 kOpenMenu 事件与菜单内实时编辑页（界面 ig* 导出按需解析）
+void AttachFrameworkUi(SmfApi& fw, void(__stdcall* ev)(int), void(__stdcall* renderer)(), const char* label) {
+    fw.RegisterEventPriority(ev, -100.0f);
+    fw.AddSectionItem = reinterpret_cast<decltype(fw.AddSectionItem)>(GetProcAddress(fw.module, "AddSectionItem"));
+    fw.TextUnformatted = reinterpret_cast<decltype(fw.TextUnformatted)>(GetProcAddress(fw.module, "igTextUnformatted"));
+    fw.Button = reinterpret_cast<decltype(fw.Button)>(GetProcAddress(fw.module, "igButton"));
+    fw.InputTextWithHint = reinterpret_cast<decltype(fw.InputTextWithHint)>(GetProcAddress(fw.module, "igInputTextWithHint"));
+    fw.SameLine = reinterpret_cast<decltype(fw.SameLine)>(GetProcAddress(fw.module, "igSameLine"));
+    fw.Separator = reinterpret_cast<decltype(fw.Separator)>(GetProcAddress(fw.module, "igSeparator"));
+    fw.SetNextItemWidth = reinterpret_cast<decltype(fw.SetNextItemWidth)>(GetProcAddress(fw.module, "igSetNextItemWidth"));
+    fw.IsItemDeactivatedAfterEdit = reinterpret_cast<decltype(fw.IsItemDeactivatedAfterEdit)>(GetProcAddress(fw.module, "igIsItemDeactivatedAfterEdit"));
+    fw.PushStyleColorU32 = reinterpret_cast<decltype(fw.PushStyleColorU32)>(GetProcAddress(fw.module, "igPushStyleColor_U32"));
+    fw.PopStyleColor = reinterpret_cast<decltype(fw.PopStyleColor)>(GetProcAddress(fw.module, "igPopStyleColor"));
+    fw.ProgressBar = reinterpret_cast<decltype(fw.ProgressBar)>(GetProcAddress(fw.module, "igProgressBar"));
+    fw.SeparatorText = reinterpret_cast<decltype(fw.SeparatorText)>(GetProcAddress(fw.module, "igSeparatorText"));
+    fw.SmallButton = reinterpret_cast<decltype(fw.SmallButton)>(GetProcAddress(fw.module, "igSmallButton"));
+    fw.BeginTabBar = reinterpret_cast<decltype(fw.BeginTabBar)>(GetProcAddress(fw.module, "igBeginTabBar"));
+    fw.BeginTabItem = reinterpret_cast<decltype(fw.BeginTabItem)>(GetProcAddress(fw.module, "igBeginTabItem"));
+    fw.EndTabItem = reinterpret_cast<decltype(fw.EndTabItem)>(GetProcAddress(fw.module, "igEndTabItem"));
+    fw.EndTabBar = reinterpret_cast<decltype(fw.EndTabBar)>(GetProcAddress(fw.module, "igEndTabBar"));
+    fw.ComboStrArr = reinterpret_cast<decltype(fw.ComboStrArr)>(GetProcAddress(fw.module, "igCombo_Str_arr"));
+    if (fw.UiReady()) {
+        fw.AddSectionItem(kPageSectionName, renderer);
+        Log("[info] 已在 %s 注册菜单内实时编辑页：%s", label, kPageSectionName);
+    } else {
+        Log("[warn] %s 缺少部分界面导出，该菜单内实时编辑页未启用（JSON 词典与自动翻译功能不受影响）", label);
+    }
+}
+
 void AttachToSmf() {
-    g_smf.module = GetModuleHandleW(L"SKSEMenuFramework.dll");
-    if (!g_smf.module) g_smf.module = GetModuleHandleW(L"SKSEMenuFramework");
-    if (!g_smf.module) { Log("[error] 未找到 SKSEMenuFramework.dll"); return; }
-    g_smf.RenameSection = reinterpret_cast<decltype(g_smf.RenameSection)>(GetProcAddress(g_smf.module, "RenameSection"));
-    g_smf.GetSectionFlags = reinterpret_cast<decltype(g_smf.GetSectionFlags)>(GetProcAddress(g_smf.module, "GetSectionFlags"));
-    g_smf.RegisterEventPriority = reinterpret_cast<decltype(g_smf.RegisterEventPriority)>(GetProcAddress(g_smf.module, "RegisterEventPriority"));
-    g_smf.GetMenuFrameworkVersion = reinterpret_cast<decltype(g_smf.GetMenuFrameworkVersion)>(GetProcAddress(g_smf.module, "GetMenuFrameworkVersion"));
-    if (!g_smf.Ready()) {
-        Log("[error] SMF 导出不全（需要 RenameSection / GetSectionFlags / RegisterEventPriority，请使用 SMF 3.x），本次不翻译");
+    // 框架识别顺序与 AMF 兼容 mod 的官方头文件一致：AMF（MO2 前缀名 / 本名）优先，其次 SMF 本体。
+    // 两个框架并存时同时接入：AMF 感知的 mod（如 Auto Draw）注册进 AMF，
+    // 只认 SKSEMenuFramework 的 mod（如 Attack Trails）注册进 SMF，两个注册表各自都能翻译。
+    HMODULE amf = GetModuleHandleW(L"!ApocryphaMenuFramework");
+    if (!amf) amf = GetModuleHandleW(L"ApocryphaMenuFramework");
+    HMODULE smf = GetModuleHandleW(L"SKSEMenuFramework.dll");
+    if (!smf) smf = GetModuleHandleW(L"SKSEMenuFramework");
+
+    bool ok1 = false, ok2 = false;
+    const char* label1 = nullptr;
+    const char* label2 = nullptr;
+    if (amf && smf && amf != smf) {
+        ok1 = AttachOneFramework(g_smf, amf, "Apocrypha Menu Framework");
+        label1 = "Apocrypha Menu Framework";
+        ok2 = AttachOneFramework(g_smfAlt, smf, "SKSE Menu Framework");
+        label2 = "SKSE Menu Framework";
+    } else if (amf) {
+        ok1 = AttachOneFramework(g_smf, amf, "Apocrypha Menu Framework");
+        label1 = "Apocrypha Menu Framework";
+    } else {
+        ok1 = AttachOneFramework(g_smf, smf, "SKSE Menu Framework");
+        label1 = "SKSE Menu Framework";
+    }
+    if (!ok1 && !ok2) {
+        if (!amf && !smf) Log("[error] 未找到 SKSEMenuFramework.dll / ApocryphaMenuFramework.dll（需要 SMF 3.x 或 AMF 2.x 及以上）");
+        else Log("[error] 菜单框架核心导出不全，本次不翻译");
         return;
     }
-    Log("[info] 已接入 SKSEMenuFramework %.2f", g_smf.GetMenuFrameworkVersion ? g_smf.GetMenuFrameworkVersion() : 0.0f);
     LoadDictionary();
-    g_smf.RegisterEventPriority(OnSmfEvent, -100.0f);
-
-    g_smf.AddSectionItem = reinterpret_cast<decltype(g_smf.AddSectionItem)>(GetProcAddress(g_smf.module, "AddSectionItem"));
-    g_smf.TextUnformatted = reinterpret_cast<decltype(g_smf.TextUnformatted)>(GetProcAddress(g_smf.module, "igTextUnformatted"));
-    g_smf.Button = reinterpret_cast<decltype(g_smf.Button)>(GetProcAddress(g_smf.module, "igButton"));
-    g_smf.InputTextWithHint = reinterpret_cast<decltype(g_smf.InputTextWithHint)>(GetProcAddress(g_smf.module, "igInputTextWithHint"));
-    g_smf.SameLine = reinterpret_cast<decltype(g_smf.SameLine)>(GetProcAddress(g_smf.module, "igSameLine"));
-    g_smf.Separator = reinterpret_cast<decltype(g_smf.Separator)>(GetProcAddress(g_smf.module, "igSeparator"));
-    g_smf.SetNextItemWidth = reinterpret_cast<decltype(g_smf.SetNextItemWidth)>(GetProcAddress(g_smf.module, "igSetNextItemWidth"));
-    g_smf.IsItemDeactivatedAfterEdit = reinterpret_cast<decltype(g_smf.IsItemDeactivatedAfterEdit)>(GetProcAddress(g_smf.module, "igIsItemDeactivatedAfterEdit"));
-    g_smf.PushStyleColorU32 = reinterpret_cast<decltype(g_smf.PushStyleColorU32)>(GetProcAddress(g_smf.module, "igPushStyleColor_U32"));
-    g_smf.PopStyleColor = reinterpret_cast<decltype(g_smf.PopStyleColor)>(GetProcAddress(g_smf.module, "igPopStyleColor"));
-    g_smf.ProgressBar = reinterpret_cast<decltype(g_smf.ProgressBar)>(GetProcAddress(g_smf.module, "igProgressBar"));
-    g_smf.SeparatorText = reinterpret_cast<decltype(g_smf.SeparatorText)>(GetProcAddress(g_smf.module, "igSeparatorText"));
-    g_smf.SmallButton = reinterpret_cast<decltype(g_smf.SmallButton)>(GetProcAddress(g_smf.module, "igSmallButton"));
-    g_smf.BeginTabBar = reinterpret_cast<decltype(g_smf.BeginTabBar)>(GetProcAddress(g_smf.module, "igBeginTabBar"));
-    g_smf.BeginTabItem = reinterpret_cast<decltype(g_smf.BeginTabItem)>(GetProcAddress(g_smf.module, "igBeginTabItem"));
-    g_smf.EndTabItem = reinterpret_cast<decltype(g_smf.EndTabItem)>(GetProcAddress(g_smf.module, "igEndTabItem"));
-    g_smf.EndTabBar = reinterpret_cast<decltype(g_smf.EndTabBar)>(GetProcAddress(g_smf.module, "igEndTabBar"));
-    g_smf.ComboStrArr = reinterpret_cast<decltype(g_smf.ComboStrArr)>(GetProcAddress(g_smf.module, "igCombo_Str_arr"));
-    if (g_smf.UiReady()) {
-        g_smf.AddSectionItem(kPageSectionName, &RenderTranslatorPage);
-        Log("[info] 已注册菜单内实时编辑页：%s（展开「菜单标题翻译」后点「实时编辑」即可实时改标题）", kPageSectionName);
-    } else {
-        Log("[warn] SMF 缺少部分界面导出，菜单内实时编辑页未启用（JSON 词典与自动翻译功能不受影响）");
-    }
+    if (ok1) AttachFrameworkUi(g_smf, &OnSmfEvent, &RenderTranslatorPagePrimary, label1);
+    if (ok2) AttachFrameworkUi(g_smfAlt, &OnSmfEvent, &RenderTranslatorPageAlt, label2);
 }
 
 void OnSkseMessage(SKSE::MessagingInterface::Message* msg) {

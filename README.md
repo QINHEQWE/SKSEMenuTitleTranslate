@@ -9,12 +9,15 @@
 - **外置 JSON 词典**：`Data/SKSE/Plugins/SKSEMenuTitleTranslate.json`（即 mod 内的 `SKSE/Plugins/SKSEMenuTitleTranslate.json`）维护 `"原英文标题": "译文"`。首次进入游戏（SMF 已加载）时若文件不存在会自动创建 `{}`；已存在的词典（包括 `OutputDir` 指定目录下的词典）**绝不会被空 `{}` 覆盖**。
 - **菜单内实时编辑器**：按 F7 打开 SMF 菜单 → 展开 **「菜单标题翻译」**（分组与子页名固定为中文）→ 点击子项 **「实时编辑」**。支持回车/失焦提交、行内应用/清除、应用全部、全部恢复英文、从文件重载词典、按原文或输入框文字搜索过滤、手动「扫描新标题」。打字过程不改名、不写盘。
 - **外部编辑后实时重载**：直接编辑 JSON 后点「从文件重载词典」，新增/修改的译文立即应用；被清空（`""`）或删除的键若在当前会话已被改名，会立即恢复英文原名（若目标英文路径被其它分区占用则跳过并记日志）。
-- **自动收集未翻译标题**：首次打开菜单时后台扫描磁盘 `Data\SKSE\Plugins\*.dll` 数据段字符串，用 SMF `GetSectionFlags` 验证是否为已注册分区（验证失败的字符串做 negative-cache 去重，不重复查询 SMF）。支持变体扩展（`@前缀`、`.esp` 等后缀、名称+版本号截断）和最长 1024 字符路径串的分段切分（切出每段再按 3–80 字符校验），以 `"标题": ""` 追加进词典（不覆盖已有译文或已有空值键）。
+- **自动收集未翻译标题**：首次打开菜单时后台扫描磁盘 `Data\SKSE\Plugins\*.dll` 数据段字符串，用 SMF `GetSectionFlags` 验证是否为已注册分区（验证失败的字符串做 negative-cache 去重，不重复查询 SMF）。支持变体扩展（`@前缀`、前导杂字符剥离（如 `?Attack Trails`→`Attack Trails`）、`.esp` 等后缀、名称+版本号截断）和最长 1024 字符路径串的分段切分（切出每段再按 3–80 字符校验），以 `"标题": ""` 追加进词典（不覆盖已有译文或已有空值键）。
 - **多语言界面（16 种语言 + auto）**：`sLanguage=auto` 跟随 Windows 显示语言；也可在编辑器顶部下拉框实时切换并写回 ini（保留注释与 `OutputDir`）。ini 支持 UTF-8（含/不含 BOM）及 UTF-16LE/BE（带 BOM）读取，写回统一为 UTF-8 无 BOM。
 - **真实目录落盘**：日志与词典默认写到本插件所在的真实磁盘目录（通过文件句柄解析，MO2 下即 mod 的真实文件夹），避开 Overwrite；也可用 ini `[Output] OutputDir=` 指定其它目录。
 
 ## 更新记录
 
+- **v2.3.3**：
+  - 修复自动收集漏采"字符串常量紧贴前面数值常量"的分区名：例如 `Attack Trails` 在 `AttackTrails.dll` 中紧跟在 float `1.0f` 之后（末字节 `0x3F` 即可打印的 `?`），整段被切成 `?Attack Trails` 导致验证失败、永远收不进词典。`MakeNameVariants` 新增前导杂字符剥离（去掉开头 1~3 个非字母字符或数字再验证，如 `?Attack Trails`→`Attack Trails`、`1Attack Trails`→`Attack Trails`），所有变体仍必须通过 `GetSectionFlags` 验证。
+  - 新增 **Apocrypha Menu Framework（AMF，Nexus 190114）支持**：框架识别顺序与 AMF 兼容 mod 的官方头文件一致（`!ApocryphaMenuFramework` → `ApocryphaMenuFramework` → `SKSEMenuFramework`）。两个框架并存时**同时接入**——AMF 感知的 mod（如 Auto Draw 1.0.9+）注册进 AMF，只认 `SKSEMenuFramework.dll` 的 mod（如 Attack Trails）注册进 SMF，两个注册表各自收集、各自改名、各自注册实时编辑页（编辑页绘制使用当前菜单所属框架的 ig* 导出与 ImGui 上下文）；核心导出缺失的框架自动跳过并记日志。
 - **v2.3.2**：
   - 修复 `[Output] OutputDir=` 指向独立目录时，已有词典在下次启动被 `{}` 清空的数据丢失问题；`OutputDir` 目录与插件目录现在都会查找新名和旧名词典；首次创建使用 `CREATE_NEW` 防竞态覆盖。
   - 修复外部把译文清空/删除后「重载词典」无法恢复英文、UI 误报未翻译的问题；行内清除也可回退到本进程上次生效路径。
@@ -27,7 +30,7 @@
 
 ## 运行要求与多版本兼容
 
-- 必需：**SKSE64** 和 **SKSE Menu Framework 3.x**（Nexus 120352；内部版本 3.8，对应 Nexus 包 3.24）。
+- 必需：**SKSE64** 和 **SKSE Menu Framework 3.x**（Nexus 120352；内部版本 3.8，对应 Nexus 包 3.24）**或 Apocrypha Menu Framework**（Nexus 190114，SMF 的独立替代实现，公开 API 兼容；两个框架并存时本插件会同时接入）。
 - 静态链接 CommonLibSSE-NG 与 CRT（`/MT`），运行时**不需要** Address Library 或额外 MSVC 运行库。由于本插件不做任何内存 patch/trampoline，构建 NG 时已关闭 `SKSE_SUPPORT_PATCH_SAFETY`（不需要 hde64/minhook）。
 - 非拉丁文字需要在 **SMF 设置**（`SKSEMenuFramework.ini` 的 `[Fonts]`）开启对应字形开关并选用含对应字形的字体：
 
@@ -145,6 +148,6 @@
 
 **Automatic title collection**: Background scan of `Data\SKSE\Plugins\*.dll` data-section strings verified via SMF `GetSectionFlags`. Failed candidates are cached to avoid repeated SMF queries, and path strings up to 1024 characters are split into segments (each 3–80 chars) before verification. New titles are appended as `"Title": ""` without overwriting existing keys.
 
-**Building**: CMake (C++23) + CommonLibSSE-NG **v16.4.0** source (with its `openvr` submodule; NG itself is not vendored in this repo). `CMakeLists.txt` disables `SKSE_SUPPORT_PATCH_SAFETY` (the plugin uses no memory patches, so hde64/minhook is not fetched). vcpkg static triplet `x64-windows-static` needs `spdlog`, `fmt`, `directxtk`, `rapidcsv` (required by NG v16.4.0). Run `build.bat` (auto-detects VS via `vswhere`, `COMMONLIBSSE_NG_DIR` overridable) or pass `-DCOMMONLIBSSE_NG_DIR=...` to CMake. Single-source version is injected from `project(VERSION)` (2.3.2.0).
+**Building**: CMake (C++23) + CommonLibSSE-NG **v16.4.0** source (with its `openvr` submodule; NG itself is not vendored in this repo). `CMakeLists.txt` disables `SKSE_SUPPORT_PATCH_SAFETY` (the plugin uses no memory patches, so hde64/minhook is not fetched). vcpkg static triplet `x64-windows-static` needs `spdlog`, `fmt`, `directxtk`, `rapidcsv` (required by NG v16.4.0). Run `build.bat` (auto-detects VS via `vswhere`, `COMMONLIBSSE_NG_DIR` overridable) or pass `-DCOMMONLIBSSE_NG_DIR=...` to CMake. Single-source version is injected from `project(VERSION)` (2.3.3.0).
 
-**License**: Copyright (C) 2027 QINHEQWE. GPL-3.0 (version 3), provided as-is without warranty. Unmodified GPL-3.0 text is included as root `LICENSE` in the repository and as `LICENSES/CommonLibSSE-NG-GPL-3.0.txt` inside the release zip (identical text); third-party license notices (CommonLibSSE-NG exceptions, spdlog/fmt MIT) are bundled in `LICENSES/` inside both the zip and the GitHub repository. Full corresponding source is public in this repository (see the `v2.3.2` tag for this release).
+**License**: Copyright (C) 2027 QINHEQWE. GPL-3.0 (version 3), provided as-is without warranty. Unmodified GPL-3.0 text is included as root `LICENSE` in the repository and as `LICENSES/CommonLibSSE-NG-GPL-3.0.txt` inside the release zip (identical text); third-party license notices (CommonLibSSE-NG exceptions, spdlog/fmt MIT) are bundled in `LICENSES/` inside both the zip and the GitHub repository. Full corresponding source is public in this repository (see the `v2.3.3` tag for this release).
