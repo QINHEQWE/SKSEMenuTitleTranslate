@@ -1968,16 +1968,16 @@ void __stdcall RenderTranslatorPageAlt() {
 // 解析一个框架模块的核心导出；导出齐全返回 true（不齐则复位并跳过该框架）
 bool AttachOneFramework(SmfApi& fw, HMODULE mod, const char* label) {
     if (!mod) return false;
+    fw.module = mod;  // 必须先设置模块句柄：Ready() 以 module 非空为前提
     fw.RenameSection = reinterpret_cast<decltype(fw.RenameSection)>(GetProcAddress(mod, "RenameSection"));
     fw.GetSectionFlags = reinterpret_cast<decltype(fw.GetSectionFlags)>(GetProcAddress(mod, "GetSectionFlags"));
     fw.RegisterEventPriority = reinterpret_cast<decltype(fw.RegisterEventPriority)>(GetProcAddress(mod, "RegisterEventPriority"));
     fw.GetMenuFrameworkVersion = reinterpret_cast<decltype(fw.GetMenuFrameworkVersion)>(GetProcAddress(mod, "GetMenuFrameworkVersion"));
     if (!fw.Ready()) {
-        Log("[warn] %s 模块已加载但导出不全（需要 RenameSection / GetSectionFlags / RegisterEventPriority），跳过", label);
+        Log("[warn] %s 模块已加载但核心导出不全（需要 RenameSection / GetSectionFlags / RegisterEventPriority），跳过", label);
         fw = SmfApi{};
         return false;
     }
-    fw.module = mod;
     Log("[info] 已接入 %s %.2f", label, fw.GetMenuFrameworkVersion ? fw.GetMenuFrameworkVersion() : 0.0f);
     return true;
 }
