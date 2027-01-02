@@ -50,7 +50,7 @@
 
 ## 安装（MO2 / Vortex）
 
-1. 安装 zip（包含 `SKSE/Plugins/SKSEMenuTitleTranslate.dll` 与根目录 `LICENSE`、`LICENSE.txt`（同一份未修改的 GPL-3.0 全文）、`LICENSES/`、`README.md`，不包含个人词典 JSON/ini）。**不要同时启用两个都含 `SKSEMenuTitleTranslate.dll` 的 mod 文件夹**。
+1. 安装 zip（包含 `SKSE/Plugins/SKSEMenuTitleTranslate.dll` 与根目录 `README.md`、`LICENSES/` 目录，不包含个人词典 JSON/ini）。**不要同时启用两个都含 `SKSEMenuTitleTranslate.dll` 的 mod 文件夹**。
 2. 进游戏到达 `kDataLoaded`（数据加载完成）时会自动接入 SMF、载入词典（若文件不存在则自动创建空 `{}`）；打开一次 SMF 菜单（默认 F7）即应用/补改标题并触发一次后台新标题收集。
 
 卸载：MO2 取消勾选本 mod 即可，不修改任何其他 mod 的文件。卸载后 SMF 自己的 `SKSEMenuFrameworkMenuConfig.json` 中可能保留以译名记录的分类/排序键，这是 SMF 侧配置的正常现象。
@@ -120,7 +120,7 @@
 
 ## 许可证（License）
 
-- **Copyright (C) 2027 QINHEQWE**。本项目整体采用 **GPL-3.0（GNU General Public License version 3）** 许可证，按原样提供、不作任何明示或默示担保（as-is, without warranty）。未修改的 GPL-3.0 许可证全文见根目录 `LICENSE` / `LICENSE.txt`（仓库与发布 zip 均附带），完整对应源码位于 GitHub 仓库（发布对应 tag 源码）。代码编写有 AI 辅助。
+- **Copyright (C) 2027 QINHEQWE**。本项目整体采用 **GPL-3.0（GNU General Public License version 3）** 许可证，按原样提供、不作任何明示或默示担保（as-is, without warranty）。未修改的 GPL-3.0 许可证全文：仓库根目录为 `LICENSE`，发布 zip 内位于 `LICENSES/CommonLibSSE-NG-GPL-3.0.txt`（正文与 `LICENSE` 完全相同），完整对应源码位于 GitHub 仓库。代码编写有 AI 辅助。
 - 静态链接的 **CommonLibSSE-NG**（alandtse/CommonLibSSE-NG，GPL-3.0-or-later 附带 Modding Exception / Linking Exception）与 GPL-3.0 兼容；静态链接的第三方组件版权与许可证文本（spdlog/fmt MIT、CommonLibSSE-NG 及例外条款）随仓库与发布 zip 中的 `LICENSES/` 目录一并提供。
 
 致谢：
@@ -147,4 +147,4 @@
 
 **Building**: CMake (C++23) + CommonLibSSE-NG **v16.4.0** source (with its `openvr` submodule; NG itself is not vendored in this repo). `CMakeLists.txt` disables `SKSE_SUPPORT_PATCH_SAFETY` (the plugin uses no memory patches, so hde64/minhook is not fetched). vcpkg static triplet `x64-windows-static` needs `spdlog`, `fmt`, `directxtk`, `rapidcsv` (required by NG v16.4.0). Run `build.bat` (auto-detects VS via `vswhere`, `COMMONLIBSSE_NG_DIR` overridable) or pass `-DCOMMONLIBSSE_NG_DIR=...` to CMake. Single-source version is injected from `project(VERSION)` (2.3.2.0).
 
-**License**: Copyright (C) 2027 QINHEQWE. GPL-3.0 (version 3), provided as-is without warranty. Unmodified GPL-3.0 text in `LICENSE` and `LICENSE.txt` (included in both repo and release zip); third-party license notices (CommonLibSSE-NG GPL-3.0 + exceptions, spdlog/fmt MIT) are bundled in `LICENSES/` inside the zip as well as the GitHub repository. Full corresponding source is public in this repository (see the `v2.3.2` tag for this release).
+**License**: Copyright (C) 2027 QINHEQWE. GPL-3.0 (version 3), provided as-is without warranty. Unmodified GPL-3.0 text is included as root `LICENSE` in the repository and as `LICENSES/CommonLibSSE-NG-GPL-3.0.txt` inside the release zip (identical text); third-party license notices (CommonLibSSE-NG exceptions, spdlog/fmt MIT) are bundled in `LICENSES/` inside both the zip and the GitHub repository. Full corresponding source is public in this repository (see the `v2.3.2` tag for this release).
