@@ -1,77 +1,76 @@
 # SKSEMenuTitleTranslate
 
-用外部 JSON 词典翻译 **SKSE Menu Framework (SMF)** 3.x 主列表分区标题，并内置菜单内实时编辑器。通过 SMF 官方导出 `RenameSection` 在运行时改名，**不修改任何原 mod 的 DLL**。从 v2.3.0 起使用 **CommonLibSSE-NG** 构建。
+A lightweight SKSE plugin that translates **SKSE Menu Framework (SMF)** 3.x top-level section titles from an external JSON dictionary, with a built-in in-menu live editor. It renames sections at runtime through SMF's official `RenameSection` export and **never modifies any original mod DLL**. Since v2.3.0 it is built with **CommonLibSSE-NG**.
 
-> A lightweight SKSE plugin that translates SKSE Menu Framework section titles from an external JSON dictionary (or an in-menu live editor) via SMF's official `RenameSection` export. No original mod files are modified. Built with CommonLibSSE-NG; see [English summary](#english-summary).
+## Features
 
-## 功能
+- **External JSON dictionary**: `Data/SKSE/Plugins/SKSEMenuTitleTranslate.json` (i.e. `SKSE/Plugins/SKSEMenuTitleTranslate.json` inside the mod) stores `"Original Title": "Translation"` pairs. If the file is missing on first launch (with SMF loaded) an empty `{}` is created automatically.
+- **In-menu live editor**: Open the SMF menu (default F7), expand the plugin's group, and click its sub-page (the group/sub-page labels are currently fixed Chinese: `菜单标题翻译` → `实时编辑`). Supports commit with Enter or on focus loss, per-row Apply / Clear, Apply All, reset everything to English, reload from file, search by original or translated text, and a manual "Scan for new titles". Typing does not rename or write to disk.
+- **Automatic collection of untranslated titles**: On first open, a background scan reads strings from the data sections of `Data\SKSE\Plugins\*.dll` and verifies each candidate against SMF `GetSectionFlags` to confirm that it is actually a registered section. Variant expansion (`@` prefixes, `.esp` suffixes, `name + version` log strings) and path-segment splitting (for titles embedded in PDB debug paths) are supported; new entries are appended to the same dictionary as `"Title": ""` without overwriting existing translations.
+- **Multilingual UI (17 languages + auto)**: `sLanguage=auto` in `SKSEMenuTitleTranslate.ini` follows the Windows display language by default; the language can also be switched live from the dropdown at the top of the editor, which writes the choice back to the ini (comments and `OutputDir` preserved).
+- **Clear status display**: overview progress bar, three-color badges and counters for translated / untranslated / unapplied edits, three tabs (Untranslated / Translated / All), and red/green result banners.
+- **Writes to the real mod directory**: the log and dictionary are written through real-handle paths back to the mod's own folder on disk, bypassing MO2 Overwrite redirection; the target can be overridden with `[Output] OutputDir=` in the ini.
 
-- **外置 JSON 词典**：`Data/SKSE/Plugins/SKSEMenuTitleTranslate.json`（即 mod 内的 `SKSE/Plugins/SKSEMenuTitleTranslate.json`）维护 `"原英文标题": "译文"`。首次进入游戏（SMF 已加载）时若文件不存在会自动创建 `{}`，无需手动新建。
-- **菜单内实时编辑器**：按 F7 打开 SMF 菜单 → 展开 **「菜单标题翻译」** → 点击子项 **「实时编辑」**。支持回车/失焦提交、行内应用/清除、应用全部、一键恢复英文、重载词典、按原文搜索、手动「扫描新标题」。打字过程不改名、不写盘。
-- **自动收集未翻译标题**：首次打开菜单时后台扫描磁盘 `Data\SKSE\Plugins\*.dll` 的数据段字符串，用 SMF `GetSectionFlags` 真实验证是否为已注册分区；支持变体扩展（`@前缀`、`.esp` 后缀、`名称+版本号` 日志串）和路径段切分（如 PDB 调试路径中嵌的标题），以 `"标题": ""` 形式追加进同一词典（不覆盖已有译文）。
-- **多语言界面（17 种语言 + 自动识别）**：仿 LongLegSeatedFix，默认 `sLanguage=auto` 跟随 Windows 显示语言；也可在编辑器顶部下拉框实时切换，自动写回 `SKSEMenuTitleTranslate.ini`（保留注释与 `OutputDir`）。
-- **区分明显的状态界面**：概览进度条、已翻译/未翻译/未提交修改三色徽标与计数、待翻译/已翻译/全部三个分页、红/绿操作结果横幅。
-- **写到 mod 真实目录**：日志与词典默认通过真实句柄路径写回本 mod 所在磁盘目录，绕过 MO2 Overwrite 重定向；可用 ini `[Output] OutputDir=` 手动指定。
+## Changelog
 
-## 更新记录
+- **v2.3.1**: Row status notes and the top banner in the live editor are now stored as a message ID plus parameters and rendered on the fly in the current UI language, so messages such as "Active: ..." follow a language switch immediately instead of staying in the previous language.
+- **v2.3.0**: Rebuilt with CommonLibSSE-NG v16.4.0 so a single DLL works on multiple game versions; license changed to GPL-3.0.
 
-- **v2.3.1**：实时编辑器的行内状态提示与顶部横幅改为「消息 ID + 参数」在渲染时按当前界面语言现拼，切换界面语言后「Active / 当前已生效」等旧提示立即跟随翻译（不再停在切换前语言的副本）。
+## Requirements and multi-version support
 
-## 运行要求与多版本兼容
+- Required: **SKSE64** and **SKSE Menu Framework 3.x** (Nexus 120352).
+- CommonLibSSE-NG and the CRT are statically linked (`/MT`), so **no** Address Library or extra DLL is needed at runtime (SMF's own requirements are listed on its page). To display non-Latin text, enable the corresponding font glyphs in the SMF settings (for Chinese: `EnableChinese = true` with a font that supports Chinese).
 
-- 必需：**SKSE64** 和 **SKSE Menu Framework 3.x**（Nexus 120352）。
-- 本插件静态链接 CommonLibSSE-NG 与 CRT（`/MT`），运行时**不需要**用户单独安装 Address Library 或任何额外 DLL（SMF 自身的前置要求以 SMF 页面为准）。若显示非拉丁文字，请在 SMF 设置里开启对应字体字形（中文：`EnableChinese = true` 并选用支持中文的字体）。
+Single-DLL real-runtime compatibility test on v2.3.0 (main menu load, reached `kDataLoaded` message 8, SMF 3.80 attached, clean exit, no new crash log — 6/6 scenarios passed):
 
-v2.3.0 单 DLL 实机兼容测试（主菜单加载、到达 `kDataLoaded` message 8、接入 SMF 3.80、干净退出、无新 crash log，6/6 场景通过）：
-
-| 运行时 | SKSE 版本 | 结果 |
+| Runtime | SKSE version | Result |
 |---|---|---|
-| Skyrim SE 1.5.97 | 2.0.20 | 通过（含无 SMF / 有 SMF 两种场景） |
-| Skyrim AE 1.6.1170 | 2.2.8 | 通过（含无 SMF / 有 SMF 两种场景） |
-| Skyrim AE 1.7.104 | 2.3.1 | 通过（含无 SMF / 有 SMF 两种场景） |
+| Skyrim SE 1.5.97 | 2.0.20 | Passed (both without SMF and with SMF) |
+| Skyrim AE 1.6.1170 | 2.2.8 | Passed (both without SMF and with SMF) |
+| Skyrim AE 1.7.104 | 2.3.1 | Passed (both without SMF and with SMF) |
 
-## 安装（MO2 / Vortex）
+## Installation (MO2 / Vortex)
 
-1. 从 [Releases](https://github.com/QINHEQWE/SKSEMenuTitleTranslate/releases) 下载最新版 `SKSEMenuTitleTranslate_vX.Y.Z.zip`（包含 `SKSE/Plugins/SKSEMenuTitleTranslate.dll`，以及根目录附带的 `LICENSE` 许可证与 `README.md` 说明文件；不包含个人词典 JSON/ini），用 MO2 直接安装启用。
-2. 进游戏打开一次 SMF 菜单（默认 F7）即应用词典并自动生成词典 JSON。
+1. Download the latest `SKSEMenuTitleTranslate_vX.Y.Z.zip` from [Releases](https://github.com/QINHEQWE/SKSEMenuTitleTranslate/releases) (contains `SKSE/Plugins/SKSEMenuTitleTranslate.dll` plus `LICENSE` and `README.md` at the root; personal dictionary JSON / ini are not included) and install it through MO2.
+2. Launch the game and open the SMF menu once (default F7) to apply the dictionary and auto-create the dictionary JSON if missing.
 
-卸载：MO2 取消勾选本 mod 即可，不修改任何其他 mod 的文件。
+Uninstall: simply disable the mod in MO2; no other mod's files are modified.
 
-## 词典格式与规则
+## Dictionary format and rules
 
-文件：`Data/SKSE/Plugins/SKSEMenuTitleTranslate.json`（UTF-8，支持 BOM，扁平对象）。
+File: `Data/SKSE/Plugins/SKSEMenuTitleTranslate.json` (UTF-8, BOM tolerated, flat JSON object).
 
 ```json
 {
-  "Original Title A": "译文甲",
-  "Original Title B": "译文乙"
+  "Original Title A": "Translated A",
+  "Original Title B": "Translated B"
 }
 ```
 
-- **键**：菜单里显示的英文原文（区分大小写，首尾空白自动 trim）。
-- **保留英文**：删除该条，或值留空 `""`（空值视为待填/不改名）。
-- **译文限制**：不能含 `/`（SMF 路径分隔符）、控制字符，不能与别的标题撞名（否则跳过并记日志）。
-- 外部直接改 JSON 文件后，在实时编辑器点「重载词典」或重启游戏生效；在菜单编辑器里修改则立即生效并写回文件。
+- **Key**: the English title as shown in the menu (case-sensitive, leading/trailing whitespace trimmed automatically).
+- **Keep English**: delete the entry, or leave the value empty (`""`, treated as pending / no rename).
+- **Translation restrictions**: must not contain `/` (SMF path separator) or control characters, and must not collide with another title (otherwise the row is skipped and logged).
+- After editing the JSON externally, click "Reload from file" in the live editor or restart the game; changes made in the in-menu editor take effect immediately and are written back to disk.
 
-### 可选 ini（`SKSEMenuTitleTranslate.ini`）
+### Optional ini (`SKSEMenuTitleTranslate.ini`)
 
-见仓库 `SKSEMenuTitleTranslate.ini.example`：
-- `[Output] OutputDir=<真实绝对路径>`：覆盖日志/词典输出目录（留空或省略则自动探测插件真实目录）。
-- `[General] sLanguage=auto`：界面语言，`auto` 或 `en/zhs/zht/ja/ko/de/fr/it/es/pl/ru/ptbr/pt/hu/tr/uk/ar`。
+See `SKSEMenuTitleTranslate.ini.example` in the repository:
+- `[Output] OutputDir=<absolute real path>`: overrides the log/dictionary output directory (empty or omitted = auto-detect the real plugin directory).
+- `[General] sLanguage=auto`: UI language, `auto` or `en/zhs/zht/ja/ko/de/fr/it/es/pl/ru/ptbr/pt/hu/tr/uk/ar`.
 
-## 日志说明
+## Log
 
-同目录 `SKSEMenuTitleTranslate.log`（每次启动重写）：
-- `[ok] A -> B`：已成功改名；`(重新/再次应用)` 表示对晚注册或重复出现的原名补改
-- `[miss]`：原文当前不在菜单中（后续开菜单会重试，同条只记一次避免刷屏）
-- `[warn]`：重名、非法字符或 SMF 拒绝改名等告警
+Same directory, `SKSEMenuTitleTranslate.log` (rewritten on every launch):
+- `[ok] A -> B`: rename succeeded; `(re-applied)` marks a re-application for late-registered or repeated original names
+- `[miss]`: the original title is not currently in the menu (retried on the next menu open; logged once per entry to avoid spam)
+- `[warn]`: duplicate names, illegal characters, or SMF rejecting a rename
 
-## 编译（CommonLibSSE-NG）
+## Building (CommonLibSSE-NG)
 
-要求：VS 2022（MSVC x64，C++23）、CMake ≥ 3.21、Ninja、vcpkg（`x64-windows-static` 安装好 `spdlog`、`fmt`、`directxtk`、`rapidcsv`）、CommonLibSSE-NG 源码（开发使用 tag `v16.4.0`）。
+Requirements: VS 2022 (MSVC x64, C++23), CMake ≥ 3.21, Ninja, vcpkg (`x64-windows-static` with `spdlog`, `fmt`, `directxtk`, `rapidcsv` installed), and CommonLibSSE-NG sources (developed against tag `v16.4.0`).
 
-- 源码路径请放在**纯 ASCII 路径**下构建（避免中文路径触发 MSBuild 编码问题）。
-- 用本机 `build.bat`（注释为英文；可通过环境变量 `VCPKG_ROOT`、`COMMONLIBSSE_NG_DIR`、`HDE64_SRC_DIR` 覆盖默认路径），或直接 CMake：
+- Put the source tree under a **pure ASCII path** to avoid MSBuild encoding issues.
+- Use the bundled `build.bat` (override the default paths via the environment variables `VCPKG_ROOT`, `COMMONLIBSSE_NG_DIR`, `HDE64_SRC_DIR`), or invoke CMake directly:
 
 ```bat
 cmake -B build -S . -G Ninja ^
@@ -83,30 +82,18 @@ cmake -B build -S . -G Ninja ^
 cmake --build build
 ```
 
-产物：`build/SKSEMenuTitleTranslate.dll`（同一份 DLL 通吃 SE 1.5.97 与 AE 各版本）。`lang_tables.h` 若需改文案，先编辑并运行 `python build_lang_tables.py` 重新生成（内置字段数校验）。
+Output: `build/SKSEMenuTitleTranslate.dll` (a single DLL covers SE 1.5.97 and all AE versions). To change UI strings, edit and run `python build_lang_tables.py` to regenerate `lang_tables.h` (built-in field-count validation).
 
-## 许可证（License）
+## License
 
-- 本项目整体采用 **GPL-3.0（GNU General Public License version 3）** 许可证，全文见根目录 `LICENSE`（仓库源码与发布 zip 根目录均附带该文件）。代码编写有 AI 辅助。
-- 静态链接的 **CommonLibSSE-NG**（GPL-3.0-or-later 附带 Modding Exception / Linking Exception）与 GPL-3.0 兼容；静态链接的第三方组件版权与许可证见 `LICENSES/` 目录（位于 GitHub 仓库内）。
+- This project as a whole is licensed under **GPL-3.0 (GNU General Public License version 3)**; the full text is in `LICENSE` at the repository root and is also included at the root of the release zip. Code was written with AI assistance.
+- Statically linked **CommonLibSSE-NG** (GPL-3.0-or-later with Modding Exception / Linking Exception) is compatible with GPL-3.0; copyright and license notices for statically linked third-party components are in the `LICENSES/` directory of the GitHub repository.
 
-致谢：
-- [SKSE Menu Framework](https://github.com/QTR-Modding/SKSE-Menu-Framework-3)（Thiago / QTR-Modding）提供 `RenameSection` 等导出接口
-- [CommonLibSSE-NG](https://github.com/alandtse/CommonLibSSE-NG) 提供 SKSE 接口与多版本声明封装
-- [SKSE](https://skse.silverlock.org/) 团队
+Credits:
+- [SKSE Menu Framework](https://github.com/QTR-Modding/SKSE-Menu-Framework-3) (Thiago / QTR-Modding) for the `RenameSection` and related exports
+- [CommonLibSSE-NG](https://github.com/alandtse/CommonLibSSE-NG) for the SKSE interfaces and multi-version declarations
+- The [SKSE](https://skse.silverlock.org/) team
 
----
+## Limitations
 
-## English summary
-
-**What it does**: Renames top-level section titles in the **SKSE Menu Framework (SMF) 3.x** from an external JSON dictionary (`SKSE/Plugins/SKSEMenuTitleTranslate.json`, `"Original Title": "Translation"`), using SMF's official `RenameSection` export. Never modifies original mod DLLs.
-
-**Requirements**: SKSE64 and SMF 3.x. v2.3.0+ is built with CommonLibSSE-NG (statically linked, static CRT): one DLL works on **Skyrim SE 1.5.97 (SKSE 2.0.20)**, **AE 1.6.1170 (SKSE 2.2.8)** and **AE 1.7.104 (SKSE 2.3.1)** — all three verified in-game on real runtimes (tested both without SMF and with SMF 3.80 loaded).
-
-**Install & use**: Install the release zip (contains `SKSE/Plugins/SKSEMenuTitleTranslate.dll` plus `LICENSE` and `README.md` at the root) via MO2/Vortex. Launch the game and open the SMF menu (default F7): the dictionary JSON is auto-created on first run if missing, and untranslated section titles found on disk are appended as `"Title": ""`. Fill values (or edit live) and open the group `菜单标题翻译` → sub-page `实时编辑` to rename in real time without restarting. Empty values keep English.
-
-**In-game UI language**: The editor UI itself supports 17 languages plus `auto` (Windows locale detection), selectable from the dropdown at the top of the editor page or `sLanguage=` under `[General]` in `SKSEMenuTitleTranslate.ini`.
-
-**Limitations**: Translates section titles only, not widget labels inside mod pages. Uninstalling may leave custom category/order keys in SMF's menu config keyed by translated names.
-
-**License**: **GPL-3.0** (full text in `LICENSE`, also included in the release zip alongside `README.md`). Bundled static dependencies keep their respective licenses; see the `LICENSES/` directory in the GitHub repository.
+Translates section titles only, not widget labels inside mod pages. Uninstalling may leave custom category/order keys in SMF's menu config keyed by translated names.
