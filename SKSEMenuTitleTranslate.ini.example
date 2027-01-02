@@ -1,10 +1,13 @@
 [Output]
-; Optional: override the directory where SKSEMenuTitleTranslate.log and SKSEMenuTitleTranslate_missing.json are written.
-; Provide a REAL absolute path (outside MO2's virtual Data tree so writes bypass Overwrite).
+; Optional: override the directory where SKSEMenuTitleTranslate.log and the dictionary
+; SKSEMenuTitleTranslate.json are read/created and written back.
+; (SKSEMenuTitleTranslate_missing.json is only a fallback written when the dictionary cannot be safely written.)
+; Provide a REAL absolute path. Existing dictionaries in OutputDir are loaded without being overwritten.
 ; Leave empty, omit this key, or do not install an .ini to use automatic detection.
 OutputDir=
 
 [General]
 ; Editor UI language: auto (follow Windows language) or one of:
-; en, zhs, zht, ja, ko, de, fr, it, es, pl, ru, ptbr, pt, hu, tr, uk, ar
+; en, zhs, zht, ja, ko, de, fr, it, es, pl, ru, ptbr, pt, hu, tr, uk
+; Supported in both UTF-8 (with or without BOM) and UTF-16LE/BE BOM ini files; saved back as UTF-8 without BOM.
 sLanguage=auto

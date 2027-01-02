@@ -1,3 +1,18 @@
+// SKSEMenuTitleTranslate - SKSE Menu Framework section title translator.
+// Copyright (C) 2027 QINHEQWE
+//
+// This program is free software: you can redistribute it and/or modify
+// it under the terms of the GNU General Public License version 3 as
+// published by the Free Software Foundation.
+//
+// This program is distributed in the hope that it will be useful,
+// but WITHOUT ANY WARRANTY; without even the implied warranty of
+// MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See the
+// GNU General Public License for more details.
+//
+// You should have received a copy of the GNU General Public License
+// along with this program. If not, see <https://www.gnu.org/licenses/>.
+//
 // SKSEMenuTitleTranslate - 在外部把 SKSE Menu Framework 的分区标题翻译成其他语言。
 // 原理：读取 JSON 词典，通过 SMF 3.x 官方导出 RenameSection 改名，不改任何原 DLL。
 // 构建：见同目录 CMakeLists.txt / build.bat（CommonLibSSE-NG，MSVC x64，SE+AE 单 DLL 多版本）。
@@ -25,6 +40,8 @@
 #include <map>
 #include <mutex>
 #include <set>
+#include <unordered_map>
+#include <unordered_set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -33,7 +50,24 @@
 
 namespace {
 
-constexpr const char* kPluginVersionText = "2.3.1";
+#ifndef SKMT_VER_MAJOR
+#define SKMT_VER_MAJOR 2
+#endif
+#ifndef SKMT_VER_MINOR
+#define SKMT_VER_MINOR 3
+#endif
+#ifndef SKMT_VER_PATCH
+#define SKMT_VER_PATCH 2
+#endif
+#ifndef SKMT_VER_BUILD
+#define SKMT_VER_BUILD 0
+#endif
+#ifndef SKMT_VERSION_STRING
+#define SKMT_VERSION_STRING "2.3.2"
+#endif
+constexpr const char* kPluginVersionText = SKMT_VERSION_STRING;
+constexpr size_t kMaxTranslationBytes = 1023;
+constexpr size_t kMaxPathCandidateBytes = 1024;
 constexpr const wchar_t* kLogFileName = L"SKSEMenuTitleTranslate.log";
 constexpr const wchar_t* kDictFileName = L"SKSEMenuTitleTranslate.json";
 constexpr const wchar_t* kLegacyDictFileName = L"SMFTitleTranslate.json";  // 兼容 v1.6 及更早版本的词典名
@@ -97,10 +131,12 @@ SmfApi g_smf;
 std::wstring g_dir;      // 插件虚拟目录（MO2 下写这里会落 Overwrite）
 std::wstring g_outDir;   // 实际输出目录：默认解析为 mod 的真实目录；失败时退回 g_dir
 std::wstring g_dictFilePath;  // 本次实际使用的词典文件完整路径（新建或已存在）
+bool g_outputDirOverridden = false;  // ini 显式指定了有效 OutputDir（仅启动初始化时写一次）
 
 std::mutex g_mu;
 std::mutex g_fileMu;  // 串行化词典文件的「读-合并-写」临界区（锁顺序：先 g_fileMu 后 g_mu，不反向嵌套）
-bool g_dictLoaded = false;
+std::mutex g_logMu;   // 串行化多线程日志写盘
+std::atomic<bool> g_dictLoaded{false};
 std::vector<std::pair<std::string, std::string>> g_entries;  // 原文 -> 译文
 std::set<std::string> g_applied;   // 已确认生效（或无需处理）的原文
 std::map<std::string, std::string> g_lastAppliedTarget;  // origKey -> 本进程最近一次成功改名到的完整路径（支持 中文A->中文B 与词典热重载）
@@ -111,16 +147,26 @@ std::atomic<bool> g_uiNeedSync{false};
 
 void Log(const char* fmt, ...) {
     if (g_dir.empty()) return;
-    // 注意：不能把 FILE* 以 ccs=UTF-8（Unicode 文本）方式打开再 vfprintf —— 本机 UCRT + 静态 CRT 下会触发
-    // FAST_FAIL_STACK_COOKIE_CHECK_FAILURE（0xC0000409, BEX64）直接崩游戏。这里先 vsnprintf 到普通缓冲，
-    // 再以二进制追加写字节（源文件与 /utf-8 编译保证 fmt 与参数都是 UTF-8）。
-    char buf[1024];
+    // 先 vsnprintf 到普通缓冲（避免 ccs=UTF-8 文本模式在静态 CRT 下触发栈检查快速失败），
+    // 拼好时间戳与 CRLF 后单次二进制追加写，并用互斥锁防多线程日志交错。
+    char buf[2048];
     va_list args;
     va_start(args, fmt);
     int n = vsnprintf(buf, sizeof(buf), fmt, args);
     va_end(args);
     if (n <= 0) return;
     if (n > static_cast<int>(sizeof(buf)) - 1) n = static_cast<int>(sizeof(buf)) - 1;
+
+    SYSTEMTIME st{};
+    GetLocalTime(&st);
+    char head[32];
+    std::snprintf(head, sizeof(head), "[%04u-%02u-%02u %02u:%02u:%02u.%03u] ",
+        static_cast<unsigned>(st.wYear), static_cast<unsigned>(st.wMonth), static_cast<unsigned>(st.wDay),
+        static_cast<unsigned>(st.wHour), static_cast<unsigned>(st.wMinute), static_cast<unsigned>(st.wSecond),
+        static_cast<unsigned>(st.wMilliseconds));
+    std::string line = std::string(head) + std::string(buf, static_cast<size_t>(n)) + "\r\n";
+
+    std::lock_guard<std::mutex> logLock(g_logMu);
     std::wstring path = g_outDir + L"\\" + kLogFileName;
     FILE* f = nullptr;
     if (_wfopen_s(&f, path.c_str(), L"ab") != 0 || !f) {
@@ -128,8 +174,7 @@ void Log(const char* fmt, ...) {
         path = g_dir + L"\\" + kLogFileName;
         if (_wfopen_s(&f, path.c_str(), L"ab") != 0 || !f) return;
     }
-    fwrite(buf, 1, static_cast<size_t>(n), f);
-    fwrite("\r\n", 1, 2, f);
+    fwrite(line.data(), 1, line.size(), f);
     fclose(f);
 }
 
@@ -296,6 +341,16 @@ bool FileExistsW(const std::wstring& path) {
     return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
 }
 
+// 在指定目录下找词典（新名优先，其次旧名）
+bool FindDictInDir(const std::wstring& dir, std::wstring& out, bool& isLegacy) {
+    if (dir.empty()) return false;
+    const std::wstring pNew = dir + L"\\" + kDictFileName;
+    if (FileExistsW(pNew)) { out = pNew; isLegacy = false; return true; }
+    const std::wstring pOld = dir + L"\\" + kLegacyDictFileName;
+    if (FileExistsW(pOld)) { out = pOld; isLegacy = true; return true; }
+    return false;
+}
+
 std::string WideToUtf8(const std::wstring& w) {
     if (w.empty()) return {};
     int n = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), static_cast<int>(w.size()), nullptr, 0, nullptr, nullptr);
@@ -312,26 +367,76 @@ bool ReadFileString(const std::wstring& path, std::string& out) {
     char buf[8192];
     size_t n = 0;
     while ((n = fread(buf, 1, sizeof(buf), f)) > 0) out.append(buf, n);
+    const bool readOk = (ferror(f) == 0);
     fclose(f);
+    return readOk;
+}
+
+// 统一文本解码：UTF-16LE/BE BOM 转 UTF-8，UTF-8 BOM 剥离，其余原样按字节返回（调用方自行按 UTF-8/ACP 解释）。
+bool DecodeBytesToUtf8(const std::string& raw, std::string& out) {
+    out.clear();
+    if (raw.size() >= 2 &&
+        ((static_cast<unsigned char>(raw[0]) == 0xFF && static_cast<unsigned char>(raw[1]) == 0xFE) ||
+         (static_cast<unsigned char>(raw[0]) == 0xFE && static_cast<unsigned char>(raw[1]) == 0xFF))) {
+        const bool be = (static_cast<unsigned char>(raw[0]) == 0xFE);
+        const size_t bodyBytes = raw.size() - 2;
+        if (bodyBytes % 2 != 0) return false;  // 奇数长度不是完整 UTF-16 码元，拒绝写回破坏原文件
+        const auto* p = reinterpret_cast<const unsigned char*>(raw.data()) + 2;
+        std::wstring w(bodyBytes / 2, L'\0');
+        for (size_t i = 0; i < w.size(); ++i) {
+            w[i] = static_cast<wchar_t>(be ? ((static_cast<unsigned>(p[2 * i]) << 8) | p[2 * i + 1])
+                                           : (static_cast<unsigned>(p[2 * i]) | (static_cast<unsigned>(p[2 * i + 1]) << 8)));
+        }
+        if (!w.empty() && w.front() == L'\uFEFF') w.erase(0, 1);
+        out = WideToUtf8(w);
+        return true;
+    }
+    if (raw.size() >= 3 && static_cast<unsigned char>(raw[0]) == 0xEF &&
+        static_cast<unsigned char>(raw[1]) == 0xBB && static_cast<unsigned char>(raw[2]) == 0xBF) {
+        out.assign(raw.data() + 3, raw.size() - 3);
+        return true;
+    }
+    out = raw;
     return true;
 }
 
-// 原子写入：先写 .tmp 再 MoveFileEx 替换；若临时文件方式失败则直接覆盖写
+bool ReadTextFileUtf8(const std::wstring& path, std::string& out) {
+    std::string raw;
+    if (!ReadFileString(path, raw)) return false;
+    return DecodeBytesToUtf8(raw, out);
+}
+
+// 原子写入：先写 .tmp 并刷新，再 MoveFileEx 替换；替换失败清理临时文件并返回 false，不退回非原子覆盖
 bool WriteFileStringAtomic(const std::wstring& path, const std::string& data) {
     const std::wstring tmp = path + L".tmp";
     FILE* f = nullptr;
     if (_wfopen_s(&f, tmp.c_str(), L"wb") == 0 && f) {
         const size_t w = fwrite(data.data(), 1, data.size(), f);
+        const bool flushed = (fflush(f) == 0);
         fclose(f);
-        if (w == data.size() && MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+        if (w == data.size() && flushed &&
+            MoveFileExW(tmp.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             return true;
         }
         DeleteFileW(tmp.c_str());
     }
-    if (_wfopen_s(&f, path.c_str(), L"wb") != 0 || !f) return false;
-    const size_t w = fwrite(data.data(), 1, data.size(), f);
-    fclose(f);
-    return w == data.size();
+    return false;
+}
+
+// 仅当目标文件不存在时原子创建空词典（CREATE_NEW 防 TOCTOU 覆盖用户文件）
+bool CreateNewEmptyDictFile(const std::wstring& path) {
+    HANDLE h = CreateFileW(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ, nullptr,
+                           CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    const char emptyJson[] = "{}\r\n";
+    DWORD written = 0;
+    const BOOL ok = WriteFile(h, emptyJson, static_cast<DWORD>(sizeof(emptyJson) - 1), &written, nullptr);
+    CloseHandle(h);
+    if (!ok || written != sizeof(emptyJson) - 1) {
+        DeleteFileW(path.c_str());
+        return false;
+    }
+    return true;
 }
 
 std::string SerializeDict(const std::vector<std::pair<std::string, std::string>>& pairs) {
@@ -352,10 +457,14 @@ std::string SerializeDict(const std::vector<std::pair<std::string, std::string>>
 std::wstring PickExistingOrNewDictPath(bool& exists, bool& isLegacy) {
     exists = true;
     isLegacy = false;
-    const std::wstring pNew = g_dir + L"\\" + kDictFileName;
-    if (FileExistsW(pNew)) return pNew;
-    const std::wstring pOld = g_dir + L"\\" + kLegacyDictFileName;
-    if (FileExistsW(pOld)) { isLegacy = true; return pOld; }
+    std::wstring found;
+    if (g_outputDirOverridden) {
+        if (FindDictInDir(g_outDir, found, isLegacy)) return found;
+        if (FindDictInDir(g_dir, found, isLegacy)) return found;
+    } else {
+        if (FindDictInDir(g_dir, found, isLegacy)) return found;
+        if (FindDictInDir(g_outDir, found, isLegacy)) return found;
+    }
     exists = false;
     isLegacy = false;
     return g_outDir + L"\\" + kDictFileName;  // 写到 mod 真实目录，避免落 Overwrite
@@ -363,18 +472,68 @@ std::wstring PickExistingOrNewDictPath(bool& exists, bool& isLegacy) {
 
 std::wstring RealDirOfFile(const std::wstring& file);
 
+bool ParseLoadedDictSource(const std::string& src, const std::wstring& path, bool legacy) {
+    std::vector<std::pair<std::string, std::string>> raw;
+    std::string err;
+    if (!ParseDict(src, raw, err)) {
+        Log("[error] 词典解析失败（%s），本次不翻译；请检查 JSON 格式", err.c_str());
+        return false;
+    }
+    std::map<std::string, std::string> dedup;
+    for (auto& [k0, v0] : raw) {
+        std::string k = Trim(k0);
+        std::string v = Trim(v0);
+        if (k.empty() || v.empty()) continue;
+        if (v.size() > kMaxTranslationBytes) {
+            Log("[warn] 译文超长（>%zu 字节），已忽略该条: %s", kMaxTranslationBytes, k.c_str());
+            continue;
+        }
+        dedup[k] = v;
+    }
+    std::vector<std::pair<std::string, std::string>> entries(dedup.begin(), dedup.end());
+    const size_t count = entries.size();
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        g_entries = std::move(entries);
+        g_dictFilePath = path;
+        g_dictLoaded.store(true);
+    }
+    if (legacy) Log("[info] 正在使用旧文件名 SMFTitleTranslate.json（建议改名为 SKSEMenuTitleTranslate.json）");
+    Log("[info] 词典已载入，有效译文 %zu 条（值为空不改名；可编辑 JSON 重启生效，或在菜单「菜单标题翻译」页实时修改）", count);
+    return true;
+}
+
 bool LoadDictionary() {
     bool exists = false, legacy = false;
     std::wstring path = PickExistingOrNewDictPath(exists, legacy);
     std::string src;
     if (!exists) {
-        // 首次运行：自动创建空词典 {}，用户只需填写/追加，无需手动新建文件
+        // 首次运行：仅在目标路径确实不存在时原子创建 {}（CREATE_NEW 保证绝不覆写已存在词典）
         src = "{}\r\n";
-        if (!WriteFileStringAtomic(path, src)) {
-            path = g_dir + L"\\" + kDictFileName;  // 真实目录不可写时退回插件目录（MO2 下即 Overwrite）
-            WriteFileStringAtomic(path, src);
+        if (!CreateNewEmptyDictFile(path)) {
+            if (FileExistsW(path)) {
+                // 并发窗口内文件已出现：按已有文件读取，绝不覆盖
+                if (!ReadFileString(path, src)) return false;
+                const std::wstring realDir = RealDirOfFile(path);
+                if (!realDir.empty()) {
+                    const auto pos = path.find_last_of(L"\\/");
+                    if (pos != std::wstring::npos) path = realDir + L"\\" + path.substr(pos + 1);
+                }
+                return ParseLoadedDictSource(src, path, legacy);
+            }
+            const std::wstring fallback = g_dir + L"\\" + kDictFileName;  // 真实目录不可写时退回插件目录（MO2 下即 Overwrite）
+            if (CreateNewEmptyDictFile(fallback)) {
+                path = fallback;
+            } else if (FileExistsW(fallback)) {
+                if (!ReadFileString(fallback, src)) return false;
+                return ParseLoadedDictSource(src, fallback, false);
+            }
         }
-        Log("[info] 未找到词典文件，已自动创建空词典: %s", WideToUtf8(path).c_str());
+        if (FileExistsW(path)) {
+            Log("[info] 未找到词典文件，已自动创建空词典: %s", WideToUtf8(path).c_str());
+        } else {
+            Log("[warn] 词典不存在且目标目录不可写，暂用内存空词典（写盘保存可能失败）: %s", WideToUtf8(path).c_str());
+        }
     } else {
         // 经 VFS 找到的文件转成磁盘真实路径，后续收集线程写回时也直接改 mod 目录里的真文件，不落 Overwrite
         const std::wstring realDir = RealDirOfFile(path);
@@ -387,31 +546,7 @@ bool LoadDictionary() {
             return false;
         }
     }
-    std::vector<std::pair<std::string, std::string>> raw;
-    std::string err;
-    if (!ParseDict(src, raw, err)) {
-        Log("[error] 词典解析失败（%s），本次不翻译；请检查 JSON 格式", err.c_str());
-        return false;
-    }
-    // trim + 去重（同一键后者覆盖前者）+ 丢弃空值（空值视为"待填写/保留英文"）
-    std::map<std::string, std::string> dedup;
-    for (auto& [k0, v0] : raw) {
-        std::string k = Trim(k0);
-        std::string v = Trim(v0);
-        if (k.empty() || v.empty()) continue;
-        dedup[k] = v;
-    }
-    std::vector<std::pair<std::string, std::string>> entries(dedup.begin(), dedup.end());
-    const size_t count = entries.size();
-    {
-        std::lock_guard<std::mutex> lock(g_mu);
-        g_entries = std::move(entries);
-        g_dictFilePath = path;
-        g_dictLoaded = true;
-    }
-    if (legacy) Log("[info] 正在使用旧文件名 SMFTitleTranslate.json（建议改名为 SKSEMenuTitleTranslate.json）");
-    Log("[info] 词典已载入，有效译文 %zu 条（值为空不改名；可编辑 JSON 重启生效，或在菜单「菜单标题翻译」页实时修改）", count);
-    return true;
+    return ParseLoadedDictSource(src, path, legacy);
 }
 
 // ---------------------------------------------------------------- 应用翻译
@@ -452,7 +587,6 @@ int ResolveAutoLangIndex() {
     if (hasPrefix("hu")) return FindLangIndexByCode("hu");
     if (hasPrefix("tr")) return FindLangIndexByCode("tr");
     if (hasPrefix("uk")) return FindLangIndexByCode("uk");
-    if (hasPrefix("ar")) return FindLangIndexByCode("ar");
     return FindLangIndexByCode("en");
 }
 
@@ -478,7 +612,7 @@ void LoadLanguageFromIni() {
     g_langSetting = "auto";
     const std::wstring iniPath = g_dir + L"\\" + kIniFileName;
     std::string src;
-    if (!FileExistsW(iniPath) || !ReadFileString(iniPath, src)) { ApplyLanguageSetting(); return; }
+    if (!FileExistsW(iniPath) || !ReadTextFileUtf8(iniPath, src)) { ApplyLanguageSetting(); return; }
     bool inGeneral = false;
     size_t pos = 0;
     while (pos <= src.size()) {
@@ -487,11 +621,17 @@ void LoadLanguageFromIni() {
         std::string line = Trim(src.substr(pos, end - pos));
         while (!line.empty() && line.back() == '\r') line.pop_back();
         if (!line.empty() && line[0] != ';' && line[0] != '#') {
-            if (line.front() == '[') inGeneral = (ToLowerStr(line) == "[general]");
+            if (line.front() == '[') {
+                const auto close = line.find(']');
+                inGeneral = (close != std::string::npos && ToLowerStr(Trim(line.substr(1, close - 1))) == "general");
+            }
             else if (inGeneral) {
                 const auto eq = line.find('=');
                 if (eq != std::string::npos && ToLowerStr(Trim(line.substr(0, eq))) == "slanguage") {
-                    g_langSetting = Trim(line.substr(eq + 1));
+                    std::string val = Trim(line.substr(eq + 1));
+                    const auto cpos = val.find_first_of(";#");
+                    if (cpos != std::string::npos) val = Trim(val.substr(0, cpos));
+                    g_langSetting = val;
                     break;
                 }
             }
@@ -505,7 +645,12 @@ void LoadLanguageFromIni() {
 bool SaveLanguageToIni(const std::string& code) {
     const std::wstring iniPath = GetIniRealPathForWrite();
     std::string src;
-    if (FileExistsW(iniPath)) ReadFileString(iniPath, src);
+    if (FileExistsW(iniPath)) {
+        if (!ReadTextFileUtf8(iniPath, src)) {
+            Log("[error] ini 编码异常（如非完整 UTF-16 字节对齐），已取消语言写回以保护原文件: %s", WideToUtf8(iniPath).c_str());
+            return false;
+        }
+    }
 
     std::vector<std::string> lines;
     size_t pos = 0;
@@ -593,7 +738,7 @@ enum class MsgId : int {
     None = 0,
     // 行内提示
     ActivePath,   // msgActivePrefix + arg(当前路径)
-    DictReady, ErrCtrl, ErrSlash,
+    DictReady, ErrCtrl, ErrSlash, ErrTooLong,
     TargetNow, NoSrcDup, SavedOnly, WasEn, Synced, Restored, Applied, DupFail, NoDirty, RowWriteFail,
     // 顶部横幅
     BannerSaved, BannerWriteFail, RowNotApplied, BannerRowFail,
@@ -609,7 +754,7 @@ struct MsgParam {
 
 bool IsErrMsg(MsgId id) {
     switch (id) {
-        case MsgId::ErrCtrl: case MsgId::ErrSlash: case MsgId::NoSrcDup: case MsgId::DupFail:
+        case MsgId::ErrCtrl: case MsgId::ErrSlash: case MsgId::ErrTooLong: case MsgId::NoSrcDup: case MsgId::DupFail:
         case MsgId::RowWriteFail: case MsgId::BannerWriteFail: case MsgId::RowNotApplied:
         case MsgId::BannerRowFail: case MsgId::BannerScanFail: case MsgId::BannerReloadFail:
             return true;
@@ -625,6 +770,7 @@ std::string RenderMsg(MsgId id, const MsgParam& p) {
         case MsgId::DictReady: return L.msgDictReady;
         case MsgId::ErrCtrl: return L.errCtrl;
         case MsgId::ErrSlash: return L.errSlash;
+        case MsgId::ErrTooLong: return L.errTooLong;
         case MsgId::TargetNow: return L.msgTargetNow;
         case MsgId::NoSrcDup: return L.msgNoSrcDup;
         case MsgId::SavedOnly: return L.msgSavedOnly;
@@ -663,7 +809,7 @@ struct UiRow {
     std::string origKey;       // 词典原始键（原文）
     std::string value;         // 词典里已保存的译文（"" 表示未翻译/保留英文）
     std::string currentPath;   // 当前在 SMF 菜单树里的路径（中文已生效时=译文路径，否则=origKey）
-    char buf[1024] = {};       // 常驻输入缓冲（固定地址；只在渲染线程读写）
+    char buf[kMaxTranslationBytes + 1] = {};       // 常驻输入缓冲（固定地址；只在渲染线程读写）
     MsgId msgId = MsgId::None; // 最近一次操作的结果提示（ID + 参数，渲染时按当前语言现拼）
     std::string msgArg;
     bool messageIsError = false;
@@ -671,6 +817,24 @@ struct UiRow {
     bool IsDirty() const { return std::string(buf) != value; }
     std::string MessageText() const { return RenderMsg(msgId, MsgParam{0, 0, 0, msgArg}); }
 };
+
+struct FileStamp {
+    bool exists = false;
+    std::uint64_t size = 0;
+    std::uint64_t writeTime = 0;
+    bool operator==(const FileStamp&) const = default;
+};
+FileStamp g_syncedDictStamp;  // 仅渲染线程访问
+
+FileStamp GetFileStamp(const std::wstring& path) {
+    FileStamp st;
+    WIN32_FILE_ATTRIBUTE_DATA ad{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &ad) || (ad.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return st;
+    st.exists = true;
+    st.size = (static_cast<std::uint64_t>(ad.nFileSizeHigh) << 32) | ad.nFileSizeLow;
+    st.writeTime = (static_cast<std::uint64_t>(ad.ftLastWriteTime.dwHighDateTime) << 32) | ad.ftLastWriteTime.dwLowDateTime;
+    return st;
+}
 
 std::vector<UiRow> g_uiRows;   // 仅游戏渲染线程访问（后台收集线程绝不碰它）
 char g_filterBuf[256] = {};
@@ -708,6 +872,7 @@ std::string LeafOfPath(const std::string& path) {
 // 校验非空译文作为 SMF 名称段是否合法；返回空串=合法，否则为错误原因
 int ValidateLeafText(const std::string& s) {
     if (s.empty()) return 0;
+    if (s.size() > kMaxTranslationBytes) return 3;
     for (unsigned char c : s) if (c < 0x20 || c == 0x7F) return 1;
     if (s.find('/') != std::string::npos || s.find('\\') != std::string::npos) return 2;
     return 0;
@@ -758,7 +923,7 @@ bool SaveEntriesToDictionary(const std::map<std::string, std::string>& updates) 
     std::map<std::string, std::string> dedup;
     for (auto& kv : merged) {
         std::string k = Trim(kv.first), v = Trim(kv.second);
-        if (!k.empty() && !v.empty()) dedup[k] = v;
+        if (!k.empty() && !v.empty() && v.size() <= kMaxTranslationBytes) dedup[k] = v;
     }
     {
         std::lock_guard<std::mutex> lock(g_mu);
@@ -769,8 +934,9 @@ bool SaveEntriesToDictionary(const std::map<std::string, std::string>& updates) 
         for (const auto& [k, v] : updates) {
             if (Trim(v).empty()) { g_applied.erase(k); g_lastAppliedTarget.erase(k); }
         }
-        g_dictLoaded = true;
+        g_dictLoaded.store(true);
     }
+    g_syncedDictStamp = GetFileStamp(dictPath);  // 写盘后同步时间戳，避免下次开菜单多做一次重建覆盖刚写的行内提示
     return true;
 }
 
@@ -778,18 +944,25 @@ bool SaveEntriesToDictionary(const std::map<std::string, std::string>& updates) 
 std::string ResolveCurrentPath(const std::string& origKey, const std::string& value) {
     if (!g_smf.GetSectionFlags) return origKey;
     std::uint32_t fl = 0;
-    const bool origExists = g_smf.GetSectionFlags(origKey.c_str(), &fl) != 0;
-    if (!value.empty()) {
-        const std::string target = MakeTargetPath(origKey, value);
-        if (!origExists && g_smf.GetSectionFlags(target.c_str(), &fl)) return target;
-        if (origExists) return origKey;
-        if (g_smf.GetSectionFlags(target.c_str(), &fl)) return target;
+    if (g_smf.GetSectionFlags(origKey.c_str(), &fl)) return origKey;
+    std::string lastPath;
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        auto it = g_lastAppliedTarget.find(origKey);
+        if (it != g_lastAppliedTarget.end()) lastPath = it->second;
+    }
+    // lastPath 是本进程实际改名到的路径；若优先返回已存在的 target 撞名路径，可能指向其它 mod 的同名分区
+    if (!lastPath.empty() && lastPath != origKey && g_smf.GetSectionFlags(lastPath.c_str(), &fl)) return lastPath;
+    const std::string cleanValue = Trim(value);
+    if (!cleanValue.empty()) {
+        const std::string target = MakeTargetPath(origKey, cleanValue);
+        if (target != origKey && g_smf.GetSectionFlags(target.c_str(), &fl)) return target;
     }
     return origKey;
 }
 
-// 从磁盘词典重建/同步 UI 行；preserveDirty=true 时保留用户尚未提交的输入缓冲与提示
-void SyncUiRowsFromDisk(bool preserveDirty) {
+// 从磁盘词典重建/同步 UI 行；preserveDirty=true 时只保留未提交的输入缓冲，非脏行提示按磁盘最新状态重算
+bool SyncUiRowsFromDisk(bool preserveDirty) {
     std::wstring dictPath;
     {
         std::lock_guard<std::mutex> lock(g_mu);
@@ -800,7 +973,13 @@ void SyncUiRowsFromDisk(bool preserveDirty) {
     std::vector<std::pair<std::string, std::string>> raw;
     if (FileExistsW(dictPath)) {
         std::string src, err;
-        if (!ReadFileString(dictPath, src) || !ParseDict(src, raw, err)) return;
+        if (!ReadFileString(dictPath, src) || !ParseDict(src, raw, err)) return false;
+    }
+
+    std::unordered_map<std::string, size_t> oldIndex;
+    if (preserveDirty) {
+        oldIndex.reserve(g_uiRows.size());
+        for (size_t i = 0; i < g_uiRows.size(); ++i) oldIndex.emplace(g_uiRows[i].origKey, i);
     }
 
     std::vector<UiRow> next;
@@ -810,6 +989,10 @@ void SyncUiRowsFromDisk(bool preserveDirty) {
         std::string v = Trim(kv.second);
         if (k.empty() || seen.count(k)) continue;
         seen.insert(k);
+        if (v.size() > kMaxTranslationBytes) {
+            Log("[warn] 译文超长（>%zu 字节），未载入编辑器列表: %s", kMaxTranslationBytes, k.c_str());
+            continue;
+        }
 
         UiRow r;
         r.origKey = k;
@@ -823,17 +1006,16 @@ void SyncUiRowsFromDisk(bool preserveDirty) {
         r.messageIsError = false;
 
         if (preserveDirty) {
-            for (const auto& old : g_uiRows) {
-                if (old.origKey == k) {
-                    if (old.IsDirty()) { SetRowBuf(r, old.buf); }
-                    r.msgId = old.msgId; r.msgArg = old.msgArg; r.messageIsError = old.messageIsError;
-                    break;
-                }
+            const auto oit = oldIndex.find(k);
+            if (oit != oldIndex.end() && g_uiRows[oit->second].IsDirty()) {
+                SetRowBuf(r, g_uiRows[oit->second].buf);
             }
         }
         next.push_back(std::move(r));
     }
     g_uiRows = std::move(next);
+    g_syncedDictStamp = GetFileStamp(dictPath);
+    return true;
 }
 
 // 模型层核心：把某一行改成 desiredValRaw（空串=恢复英文并清空词典对应值）
@@ -842,7 +1024,7 @@ bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::str
     const std::string newVal = Trim(desiredValRaw);
     const int valErr = ValidateLeafText(newVal);
     if (valErr != 0) {
-        r.msgId = (valErr == 1) ? MsgId::ErrCtrl : MsgId::ErrSlash;
+        r.msgId = (valErr == 1) ? MsgId::ErrCtrl : (valErr == 3 ? MsgId::ErrTooLong : MsgId::ErrSlash);
         r.msgArg.clear();
         r.messageIsError = true;
         return false;
@@ -856,6 +1038,15 @@ bool ApplyRowModel(UiRow& r, const std::string& desiredValRaw, std::map<std::str
     std::string srcPath;
     if (g_smf.GetSectionFlags(r.currentPath.c_str(), &fl)) srcPath = r.currentPath;
     else if (r.currentPath != r.origKey && g_smf.GetSectionFlags(r.origKey.c_str(), &fl)) srcPath = r.origKey;
+    if (srcPath.empty()) {
+        std::string lastPath;
+        {
+            std::lock_guard<std::mutex> lock(g_mu);
+            auto it = g_lastAppliedTarget.find(r.origKey);
+            if (it != g_lastAppliedTarget.end()) lastPath = it->second;
+        }
+        if (!lastPath.empty() && lastPath != r.currentPath && g_smf.GetSectionFlags(lastPath.c_str(), &fl)) srcPath = lastPath;
+    }
 
     // 分支 A：菜单树里当前找不到源节点（对应 mod 未加载等）
     if (srcPath.empty()) {
@@ -927,7 +1118,7 @@ bool WarnOnce(const std::string& key) {
 }
 
 void ApplyOnce() {
-    if (!g_smf.Ready() || !g_dictLoaded) return;
+    if (!g_smf.Ready() || !g_dictLoaded.load()) return;
     std::vector<std::pair<std::string, std::string>> snapshot;
     {
         std::lock_guard<std::mutex> lock(g_mu);
@@ -936,7 +1127,7 @@ void ApplyOnce() {
     for (const auto& [orig, trans] : snapshot) {
         if (orig == trans) continue;
         if (ValidateLeafText(Trim(trans)) != 0) {
-            if (WarnOnce("slash:" + orig)) Log("[warn] 译文含非法字符（/ 或 \\ 或控制符），已跳过: %s -> %s", orig.c_str(), trans.c_str());
+            if (WarnOnce("invalid:" + orig)) Log("[warn] 译文含非法字符（/ 或 \\ 或控制符）或超长（>%zu 字节），已跳过: %s -> %s", kMaxTranslationBytes, orig.c_str(), trans.c_str());
             continue;
         }
         const std::string cleanTrans = Trim(trans);
@@ -992,6 +1183,45 @@ void ApplyOnce() {
             Log("[ok] %s -> %s%s", srcPath.c_str(), cleanTrans.c_str(), (applied || srcPath != orig) ? " (重新/再次应用)" : "");
         } else if (WarnOnce("fail:" + orig + ">" + cleanTrans)) {
             Log("[warn] 改名请求被 SMF 拒绝: %s -> %s", srcPath.c_str(), cleanTrans.c_str());
+        }
+    }
+}
+
+// 词典热重载后：把已从词典中移除或清空的键在本会话改到的中文名恢复为英文原名
+void RevertRemovedTranslations() {
+    if (!g_smf.Ready() || !g_smf.RenameSection || !g_smf.GetSectionFlags) return;
+    std::vector<std::pair<std::string, std::string>> candidates;  // (origKey, lastAppliedTarget)
+    {
+        std::lock_guard<std::mutex> lock(g_mu);
+        std::set<std::string> activeKeys;
+        for (const auto& kv : g_entries) activeKeys.insert(kv.first);
+        for (const auto& kv : g_lastAppliedTarget) {
+            if (!activeKeys.count(kv.first)) candidates.emplace_back(kv.first, kv.second);
+        }
+    }
+    for (const auto& [orig, lastPath] : candidates) {
+        std::uint32_t fl = 0;
+        const std::string origLeaf = LeafOfPath(orig);
+        const std::string targetOrig = MakeTargetPath(orig, origLeaf);
+        if (lastPath.empty() || lastPath == targetOrig || !g_smf.GetSectionFlags(lastPath.c_str(), &fl)) {
+            std::lock_guard<std::mutex> lock(g_mu);
+            g_applied.erase(orig);
+            g_lastAppliedTarget.erase(orig);
+            continue;
+        }
+        if (g_smf.GetSectionFlags(targetOrig.c_str(), &fl)) {
+            if (WarnOnce("revertdup:" + orig)) {
+                Log("[warn] 重载词典恢复英文跳过（原英文名已被其它分区占用）: %s -> %s", lastPath.c_str(), targetOrig.c_str());
+            }
+            continue;
+        }
+        if (g_smf.RenameSection(lastPath.c_str(), origLeaf.c_str())) {
+            {
+                std::lock_guard<std::mutex> lock(g_mu);
+                g_applied.erase(orig);
+                g_lastAppliedTarget.erase(orig);
+            }
+            Log("[ok] 重载词典恢复英文: %s -> %s", lastPath.c_str(), targetOrig.c_str());
         }
     }
 }
@@ -1075,20 +1305,29 @@ std::wstring RealDirOfFile(const std::wstring& file) {
 
 // 可选配置 SKSEMenuTitleTranslate.ini：[Output] OutputDir=<真实绝对目录>，优先级高于自动解析。
 std::wstring ReadIniOutputDir(const std::wstring& iniPath) {
-    std::vector<unsigned char> bytes;
-    if (!ReadWholeFile(iniPath, bytes)) return {};
-    std::string s(reinterpret_cast<const char*>(bytes.data()), bytes.size());
-    if (s.size() >= 3 && static_cast<unsigned char>(s[0]) == 0xEF && static_cast<unsigned char>(s[1]) == 0xBB &&
-        static_cast<unsigned char>(s[2]) == 0xBF) {
-        s.erase(0, 3);
-    }
+    std::string raw;
+    if (!ReadFileString(iniPath, raw)) return {};
+    std::string s;
+    if (!DecodeBytesToUtf8(raw, s)) return {};
+    bool inOutput = false;
     size_t pos = 0;
     while (pos < s.size()) {
         const size_t eol = s.find_first_of("\r\n", pos);
         std::string line = s.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
         pos = (eol == std::string::npos) ? s.size() : eol + 1;
         line = Trim(line);
-        if (line.empty() || line[0] == ';' || line[0] == '#' || line[0] == '[') continue;
+        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+        if (line[0] == '[') {
+            const size_t close = line.find(']');
+            if (close != std::string::npos) {
+                const std::string sec = Trim(line.substr(1, close - 1));
+                inOutput = (_stricmp(sec.c_str(), "Output") == 0);
+            } else {
+                inOutput = false;
+            }
+            continue;
+        }
+        if (!inOutput) continue;
         const auto eq = line.find('=');
         if (eq == std::string::npos) continue;
         const std::string key = Trim(line.substr(0, eq));
@@ -1096,7 +1335,6 @@ std::wstring ReadIniOutputDir(const std::wstring& iniPath) {
         const std::string val = Trim(line.substr(eq + 1));
         if (val.empty()) return {};
         std::wstring w;
-        // MB_ERR_INVALID_CHARS 可严格判定是否合法 UTF-8（仅长度探测会把非法字节静默替换而不报错）
         const bool isUtf8 = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, val.c_str(),
                                                 static_cast<int>(val.size()), nullptr, 0) > 0;
         const UINT cp = isUtf8 ? CP_UTF8 : CP_ACP;
@@ -1115,10 +1353,14 @@ std::wstring ReadIniOutputDir(const std::wstring& iniPath) {
 //  2) 自动：对词典/ini/自身 DLL 经 VFS 打开，取句柄真实路径所在目录 —— MO2 下即为 mod 的真实文件夹，直接写它可绕过 Overwrite；
 //  3) 都失败：退回插件虚拟目录（老行为，落在 Overwrite）。
 std::wstring ResolveOutputDir(const std::wstring& dllDir) {
+    g_outputDirOverridden = false;
     const std::wstring ini = dllDir + L"\\" + kIniFileName;
     if (GetFileAttributesW(ini.c_str()) != INVALID_FILE_ATTRIBUTES) {
         const std::wstring v = ReadIniOutputDir(ini);
-        if (!v.empty() && DirExists(v)) return v;
+        if (!v.empty() && DirExists(v)) {
+            g_outputDirOverridden = true;
+            return v;
+        }
     }
     const wchar_t* names[] = {kDictFileName, kLegacyDictFileName, kIniFileName, L"SKSEMenuTitleTranslate.dll"};
     for (const wchar_t* name : names) {
@@ -1138,13 +1380,11 @@ void TryTruncateLog(const std::wstring& dir) {
 }
 
 void TryAddCandidate(const char* s, size_t len, std::set<std::string>& found,
-                     const std::set<std::string>& known, std::set<std::string>& unverified) {
+                     const std::unordered_set<std::string>& known, std::unordered_set<std::string>& unverified) {
     while (len > 0 && (s[len - 1] == ' ' || s[len - 1] == '\t')) --len;
     while (len > 0 && (s[0] == ' ' || s[0] == '\t')) { ++s; --len; }
-    if (len < 3 || len > 80) return;
+    if (len < 3 || len > kMaxPathCandidateBytes) return;
     if (std::memchr(s, '/', len) != nullptr || std::memchr(s, '\\', len) != nullptr) {
-        // 路径/URL 串：按分隔符切段，每段作为独立候选（PDB 调试路径常嵌入 mod 分区名，如 ...\SKSE ISL\build\...）。
-        // 段内不会再有分隔符；所有段仍需 GetSectionFlags 验证，垃圾段被 SMF 天然拒绝。
         const char* segStart = s;
         size_t segLen = 0;
         for (size_t i = 0; i <= len; ++i) {
@@ -1158,27 +1398,28 @@ void TryAddCandidate(const char* s, size_t len, std::set<std::string>& found,
         }
         return;
     }
+    if (len > 80) return;
     std::string cand(s, len);
-    if (known.count(cand) || found.count(cand)) return;
+    if (known.count(cand) || found.count(cand) || unverified.count(cand)) return;
     std::uint32_t flags = 0;
     if (g_smf.GetSectionFlags(cand.c_str(), &flags)) found.insert(std::move(cand));
-    else unverified.insert(std::move(cand));  // 整串验证失败：保留供变体扩展（运行时拼接的分区名）
+    else unverified.insert(std::move(cand));
 }
 
 void ScanBuffer(const unsigned char* p, size_t n, std::set<std::string>& found,
-                const std::set<std::string>& known, std::set<std::string>& unverified) {
+                const std::unordered_set<std::string>& known, std::unordered_set<std::string>& unverified) {
     size_t i = 0;
     while (i < n) {
         if (p[i] < 0x20 || p[i] > 0x7E) { ++i; continue; }
         const size_t start = i;
         while (i < n && p[i] >= 0x20 && p[i] <= 0x7E) ++i;
         const size_t len = i - start;
-        if (len >= 3 && len <= 80) TryAddCandidate(reinterpret_cast<const char*>(p + start), len, found, known, unverified);
+        if (len >= 3 && len <= kMaxPathCandidateBytes) TryAddCandidate(reinterpret_cast<const char*>(p + start), len, found, known, unverified);
     }
 }
 
 void CollectFromImage(const std::vector<unsigned char>& b, std::set<std::string>& found,
-                      const std::set<std::string>& known, std::set<std::string>& unverified) {
+                      const std::unordered_set<std::string>& known, std::unordered_set<std::string>& unverified) {
     std::uint32_t peOff = 0;
     if (!ReadU32(b, 0x3C, peOff)) return;
     std::uint32_t sig = 0;
@@ -1276,13 +1517,13 @@ DWORD WINAPI CollectorThread(LPVOID) {
     } doneGuard;
 
     try {
-        std::set<std::string> known;
+        std::unordered_set<std::string> known;
         {
             std::lock_guard<std::mutex> lock(g_mu);
             for (const auto& [k, v] : g_entries) known.insert(k);
         }
         std::set<std::string> found;
-        std::set<std::string> unverified;  // 整串验证失败的候选（运行时拼接的分区名藏在这里）
+        std::unordered_set<std::string> unverified;  // 整串验证失败的候选（运行时拼接的分区名藏在这里）
 
         const std::wstring exeDir = DirOfModule(nullptr);
         const std::wstring baseDir = exeDir + L"\\Data\\SKSE\\Plugins";
@@ -1312,7 +1553,7 @@ DWORD WINAPI CollectorThread(LPVOID) {
             std::uint32_t vf = 0;
             for (const auto& cand : unverified) {
                 for (const auto& v : MakeNameVariants(cand)) {
-                    if (found.count(v) || known.count(v)) continue;
+                    if (found.count(v) || known.count(v) || unverified.count(v)) continue;
                     if (g_smf.GetSectionFlags(v.c_str(), &vf)) { found.insert(v); break; }
                 }
             }
@@ -1387,7 +1628,7 @@ bool StartCollector(bool manual) {
     {
         std::lock_guard<std::mutex> lock(g_mu);
         if (g_collecting) return false;
-        if (!g_dictLoaded) return false;
+        if (!g_dictLoaded.load()) return false;
         if (!manual && g_autoCollectDone) return false;
         g_collecting = true;
         if (!manual) g_autoCollectDone = true;
@@ -1413,13 +1654,17 @@ void FlushUpdatesToDisk(const std::map<std::string, std::string>& toSave) {
         // 内存 g_entries 同步为菜单当前已生效的状态，避免下次 ApplyOnce 把刚改的标题又改回旧值；
         // 同时在对应行提示里标明未持久化，重启后会还原。
         std::map<std::string, std::string> curVals;
+        {
+            std::lock_guard<std::mutex> lock(g_mu);
+            for (const auto& kv : g_entries) curVals[kv.first] = kv.second;
+        }
         for (auto& r : g_uiRows) {
-            if (toSave.count(r.origKey)) {
-                r.msgId = MsgId::RowWriteFail; r.msgArg.clear();
-                r.messageIsError = true;
-            }
-            std::string v = Trim(r.value);
-            if (!v.empty()) curVals[r.origKey] = v;
+            if (!toSave.count(r.origKey)) continue;
+            r.msgId = MsgId::RowWriteFail; r.msgArg.clear();
+            r.messageIsError = true;
+            const std::string v = Trim(r.value);
+            if (v.empty()) curVals.erase(r.origKey);
+            else curVals[r.origKey] = v;
         }
         {
             std::lock_guard<std::mutex> lock(g_mu);
@@ -1433,8 +1678,20 @@ void __stdcall RenderTranslatorPage() {
     try {
         auto& smf = g_smf;
         static bool s_uiInitDone = false;
-        if (g_uiNeedSync.exchange(false)) { SyncUiRowsFromDisk(true); s_uiInitDone = true; }
-        else if (!s_uiInitDone) { SyncUiRowsFromDisk(true); s_uiInitDone = true; }
+        const bool wantSync = g_uiNeedSync.exchange(false);
+        if (!s_uiInitDone || wantSync) {
+            std::wstring curDictPath;
+            {
+                std::lock_guard<std::mutex> lock(g_mu);
+                curDictPath = g_dictFilePath.empty() ? (g_outDir + L"\\" + kDictFileName) : g_dictFilePath;
+            }
+            if (!s_uiInitDone || GetFileStamp(curDictPath) != g_syncedDictStamp) {
+                if (SyncUiRowsFromDisk(true)) s_uiInitDone = true;
+                else g_uiNeedSync.store(true);  // 文件正被外部编辑导致解析失败时，下一帧重试
+            } else {
+                s_uiInitDone = true;
+            }
+        }
 
         size_t nTotal = g_uiRows.size();
         size_t nDone = 0, nDirty = 0;
@@ -1534,6 +1791,7 @@ void __stdcall RenderTranslatorPage() {
         const std::string reloadLabel = std::string(T().reloadBtn) + "##smtt_btn_reload";
         if (smf.Button(reloadLabel.c_str(), ImVec2{0.0f, 0.0f})) {
             if (LoadDictionary()) {
+                RevertRemovedTranslations();
                 ApplyOnce();
                 SyncUiRowsFromDisk(false);
                 SetBanner(MsgId::BannerReloadOk);
@@ -1724,7 +1982,7 @@ void OnSkseMessage(SKSE::MessagingInterface::Message* msg) {
 // 最低 SKSE 版本不设限（兼容 2.0.20）。
 using namespace std::literals;
 SKSEPluginInfo(
-    .Version = REL::Version{ 2, 3, 0, 0 },
+    .Version = REL::Version{ SKMT_VER_MAJOR, SKMT_VER_MINOR, SKMT_VER_PATCH, SKMT_VER_BUILD },
     .Name = "SKSEMenuTitleTranslate"sv,
     .Author = "QINHEQWE"sv,
     .SupportEmail = ""sv,
@@ -1744,7 +2002,7 @@ extern "C" __declspec(dllexport) bool SKSEPlugin_Load(const SKSE::LoadInterface*
         LoadLanguageFromIni();
         Log("[info] SKSEMenuTitleTranslate %s loaded (ui sLanguage=%s, activeIdx=%d)", kPluginVersionText, g_langSetting.c_str(), g_activeLangIdx.load());
         Log("[info] CommonLibSSE-NG entry: runtime=0x%08X skse=0x%08X handle=%u", skse->RuntimeVersion().pack(), skse->SKSEVersion(), SKSE::GetPluginHandle());
-        Log("[info] 输出目录：%s", g_outDir == g_dir ? "插件目录（虚拟，MO2 下即 Overwrite）" : "插件所在真实目录");
+        Log("[info] 输出目录：%s（%s）", WideToUtf8(g_outDir).c_str(), g_outputDirOverridden ? "ini OutputDir 指定" : (g_outDir == g_dir ? "插件目录，MO2 下可能重定向到 Overwrite" : "插件所在真实目录"));
         const auto* messaging = SKSE::GetMessagingInterface();
         if (!messaging) { Log("[error] 无法取得 SKSE Messaging 接口"); return false; }
         if (!messaging->RegisterListener("SKSE", &OnSkseMessage)) {
